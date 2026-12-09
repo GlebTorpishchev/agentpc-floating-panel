@@ -1,0 +1,244 @@
+{
+  "name": "svetlana-reader",
+  "displayName": "Плавающая панель VS Code",
+  "description": "Озвучка ответов, диктовка и подключения к ИИ в Центре управления VS Code.",
+  "version": "0.11.2",
+  "publisher": "agentpc-tools",
+  "engines": {
+    "vscode": "^1.146.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "license": "GPL-3.0-only",
+  "main": "./src/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "agentsWindow": {
+      "supported": true
+    },
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "svetlana.read",
+        "title": "Озвучить ответ",
+        "shortTitle": "Озвучить",
+        "category": "Плавающая панель",
+        "icon": "$(unmute)"
+      },
+      {
+        "command": "svetlana.stop",
+        "title": "Остановить озвучку",
+        "shortTitle": "Стоп",
+        "category": "Плавающая панель",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "svetlana.speed",
+        "title": "Выбрать скорость",
+        "shortTitle": "Скорость",
+        "category": "Плавающая панель",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "svetlana.select",
+        "title": "Выбрать диалог и ответ",
+        "category": "Плавающая панель",
+        "icon": "$(list-selection)"
+      },
+      {
+        "command": "svetlana.open",
+        "title": "Открыть центр управления",
+        "category": "Плавающая панель",
+        "icon": "$(unmute)"
+      },
+      {
+        "command": "svetlana.accounts",
+        "title": "Аккаунты и лимиты",
+        "category": "Плавающая панель",
+        "icon": "$(account)"
+      },
+      {
+        "command": "svetlana.dictate",
+        "title": "Диктовка",
+        "category": "Плавающая панель",
+        "icon": "$(mic)"
+      },
+      {
+        "command": "svetlana.openrouter",
+        "title": "OpenRouter: выбрать модель API",
+        "category": "Плавающая панель"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "svetlana.select",
+          "group": "navigation@1",
+          "when": "activeWebviewPanelId == 'svetlana.reader'"
+        },
+        {
+          "command": "svetlana.speed",
+          "group": "navigation@2",
+          "when": "activeWebviewPanelId == 'svetlana.reader'"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "svetlana.read",
+        "key": "ctrl+alt+shift+r",
+        "when": "!terminalFocus"
+      },
+      {
+        "command": "svetlana.stop",
+        "key": "ctrl+alt+shift+s",
+        "when": "svetlana.hasTask"
+      }
+    ],
+    "configuration": {
+      "title": "Плавающая панель VS Code",
+      "properties": {
+        "svetlana.speed": {
+          "type": "number",
+          "default": 1.15,
+          "minimum": 0.5,
+          "maximum": 2,
+          "description": "Скорость воспроизведения с шагом 0,05×. По умолчанию 1,15×."
+        },
+        "svetlana.voice": {
+          "type": "string",
+          "enum": [
+            "ru-RU-SvetlanaNeural",
+            "ru-RU-DmitryNeural"
+          ],
+          "enumDescriptions": [
+            "Светлана · оригинальный голос",
+            "Дмитрий · оригинальный голос"
+          ],
+          "default": "ru-RU-SvetlanaNeural",
+          "description": "Голос озвучки. Изменение останавливает текущее чтение; следующий ответ использует выбранный голос."
+        },
+        "svetlana.whisperProject": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Необязательный абсолютный путь к уже установленному Windows-адаптеру Whisper. Обычно оставьте пустым."
+        },
+        "svetlana.ttsEngine": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "edge",
+            "silero",
+            "mimvox"
+          ],
+          "enumDescriptions": [
+            "Microsoft Edge · онлайн",
+            "Silero TTS · локально на процессоре",
+            "MimVox · только если отдельно подключён локальный API"
+          ],
+          "default": "edge",
+          "description": "Способ озвучки. Смена останавливает текущее чтение."
+        },
+        "svetlana.sileroVoice": {
+          "type": "string",
+          "enum": [
+            "aidar",
+            "baya",
+            "kseniya",
+            "xenia",
+            "eugene"
+          ],
+          "enumDescriptions": [
+            "Айдар",
+            "Бая",
+            "Ксения",
+            "Ксения · Xenia",
+            "Евгений"
+          ],
+          "default": "xenia",
+          "description": "Голос локальной Silero TTS v5_6_ru."
+        },
+        "svetlana.sileroRuntime": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Абсолютный путь к локальной Silero TTS. Пусто: стандартная папка данных пользователя."
+        },
+        "svetlana.whisperRuntime": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Абсолютный путь к локальному Whisper. Пусто: стандартная папка данных пользователя."
+        },
+        "svetlana.dictationEngine": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "whisper",
+            "groq"
+          ],
+          "default": "whisper",
+          "description": "Локальный Whisper или отправка записи в Groq по отдельному ключу."
+        },
+        "svetlana.pythonPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Абсолютный путь к Python 3.11/3.12 для установки выбранной локальной модели."
+        },
+        "svetlana.ffmpegPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Абсолютный путь к FFmpeg для микрофона на Linux и macOS."
+        },
+        "svetlana.linuxAudio": {
+          "type": "string",
+          "scope": "machine",
+          "enum": [
+            "pulse",
+            "alsa"
+          ],
+          "default": "pulse",
+          "description": "Аудиовход FFmpeg для микрофона на Linux."
+        },
+        "svetlana.macInput": {
+          "type": "integer",
+          "scope": "machine",
+          "minimum": 0,
+          "maximum": 99,
+          "default": 0,
+          "description": "Номер микрофона AVFoundation для диктовки на macOS."
+        },
+        "svetlana.mimvoxVoice": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Точное имя голоса в локальном MimVox. По умолчанию AgentPC."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/core.test.js test/request-policy.test.js test/controller.test.js test/dictation.test.js test/accounts.test.js test/preferences.test.js test/openrouter.test.js",
+    "build": "node scripts/build.js"
+  },
+  "dependencies": {
+    "@andresaya/edge-tts": "1.9.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.4"
+  }
+}

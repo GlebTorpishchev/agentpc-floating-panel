@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.local/
+*.vsix
+__pycache__/
+.env*
+*.key
+*.pem
+*.enc
+*.sqlite*
+*.log
+auth.json
