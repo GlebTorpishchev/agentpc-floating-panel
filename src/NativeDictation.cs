@@ -27,6 +27,7 @@ internal static class LocalDictation {
     static Form Review;
     static TextBox Transcript;
     static Label Status;
+    static string ReviewError;
     static bool Inline;
     static bool Groq;
     static string EngineLabel {get{return Groq?"Groq · отправка аудио":"Whisper · локально";}}
@@ -36,7 +37,13 @@ internal static class LocalDictation {
         if(ShowPhase!=null)ShowPhase(phase);
         Send(new{type="dictationState",phase=phase,seconds=phase=="recording"?(int)(DateTime.UtcNow-Began).TotalSeconds:0,text=text,error=error});
     }
-    public static void SetInline(bool value){Inline=value;if(value&&Review!=null){State("ready",Transcript.Text);Review.Close();}}
+    public static void SetInline(bool value){
+        Inline=value;
+        if(value&&Review!=null){
+            State(ReviewError!=null?"error":String.IsNullOrWhiteSpace(Transcript.Text)?"empty":"ready",Transcript.Text,ReviewError);
+            Review.Close();
+        }
+    }
 
     public static void Setup(Button button,ToolTip tips,Control dispatch,Action<object> send,Func<IntPtr> owner,Action<string> showPhase){
         Button=button;Tips=tips;Dispatch=dispatch;Send=send;Owner=owner;ShowPhase=showPhase;
@@ -88,13 +95,14 @@ internal static class LocalDictation {
     }
     static void ShowReview(string text,string error){
         if(Review!=null)Review.Close();
+        ReviewError=error;
         Review=new Form{Text="Диктовка · "+EngineLabel,ClientSize=new Size(520,300),MinimumSize=new Size(400,260),StartPosition=FormStartPosition.CenterScreen,BackColor=Color.FromArgb(32,32,32),ForeColor=Color.White,Font=new Font("Segoe UI",10),ShowInTaskbar=false};
         Transcript=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,Dock=DockStyle.Fill,BackColor=Color.FromArgb(40,40,40),ForeColor=Color.White,BorderStyle=BorderStyle.FixedSingle,Text=text??"",MaxLength=50000};
         var bottom=new Panel{Dock=DockStyle.Bottom,Height=92,Padding=new Padding(10)};
         Status=new Label{Text=error??(String.IsNullOrWhiteSpace(text)?"Речь не распознана. Попробуйте ещё раз.":"Проверьте текст. Вставка добавит его в текущий видимый чат без отправки."),Dock=DockStyle.Top,Height=42,ForeColor=Color.FromArgb(187,187,187)};
         var insert=new Button{Text="Вставить в текущий чат",Width=230,Height=30,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(55,55,55),ForeColor=Color.White,Left=10,Top=54,Enabled=!String.IsNullOrWhiteSpace(text)};
         insert.Click+=delegate{InsertReviewed();};bottom.Controls.Add(insert);bottom.Controls.Add(Status);Review.Controls.Add(Transcript);Review.Controls.Add(bottom);
-        Review.FormClosed+=delegate{Review=null;Transcript=null;Status=null;};
+        Review.FormClosed+=delegate{Review=null;Transcript=null;Status=null;ReviewError=null;};
         var owner=Owner();if(owner!=IntPtr.Zero)SetWindowLongPtr(Review.Handle,-8,owner);
         int dark=1;DwmSetWindowAttribute(Review.Handle,20,ref dark,4);Review.Show();Review.Activate();Transcript.SelectionStart=Transcript.TextLength;
     }

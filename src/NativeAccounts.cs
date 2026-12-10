@@ -20,7 +20,7 @@ internal static partial class NativePlayer {
     static Button RouterKey, RouterPick, RouterChat, RouterDetails;
     static bool AccountsBusy, AccountsSizing;
     static string AccountsError="", AccountsNotice="", AccountsProgress="";
-    static Color AccountAccent=Color.FromArgb(179,161,237), AccountInk=Color.FromArgb(25,21,34);
+    static Color AccountAccent=Color.FromArgb(120,167,237), AccountInk=Color.FromArgb(25,21,34);
     static readonly Color AccountMuted=Color.FromArgb(187,187,193);
     static Color QuotaDanger=Color.FromArgb(255,117,134);
     static bool QuotaMonochrome;
@@ -139,6 +139,8 @@ internal static partial class NativePlayer {
 
     sealed class AccountButton : Button {
         public bool Primary;
+        public Image Glyph;
+        public bool TrailingGlyph;
         public AccountButton(string text) {
             Text=text;AccessibleName=text;Height=34;Width=148;Margin=Padding.Empty;
             FlatStyle=FlatStyle.Flat;UseVisualStyleBackColor=false;Cursor=Cursors.Hand;
@@ -150,9 +152,27 @@ internal static partial class NativePlayer {
             e.Graphics.Clear(background);
             using(var pen=new Pen(Enabled&&Focused?AccountAccent:Color.FromArgb(76,76,82)))
                 e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);
-            TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,ink,
-                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis);
+            const TextFormatFlags format=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPadding;
+            if(Glyph==null)TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,ink,format|TextFormatFlags.HorizontalCenter);
+            else {
+                int textWidth=Math.Min(Width-Glyph.Width-15,TextRenderer.MeasureText(e.Graphics,Text,Font,Size.Empty,format).Width);
+                int start=(Width-textWidth-Glyph.Width-5)/2;
+                int glyphX=TrailingGlyph?start+textWidth+5:start,textX=TrailingGlyph?start:start+Glyph.Width+5;
+                int glyphY=(Height-Glyph.Height)/2;
+                if(Enabled)e.Graphics.DrawImageUnscaled(Glyph,glyphX,glyphY);
+                else ControlPaint.DrawImageDisabled(e.Graphics,Glyph,glyphX,glyphY,background);
+                TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textX,0,textWidth,Height),ink,format);
+            }
             if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-4,-4),ink,background);
+        }
+    }
+    static readonly Image AccountRefreshGlyph=Icon("refresh"), AccountAddGlyph=Icon("add"), AccountOpenGlyph=Icon("open");
+
+    sealed class ActiveAccountTitle : Label {
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var dot=new SolidBrush(AccountAccent))e.Graphics.FillEllipse(dot,1,6,6,6);
         }
     }
 
@@ -228,7 +248,7 @@ internal static partial class NativePlayer {
     static void ThemeAccounts(Control parent) {
         foreach(Control control in parent.Controls) {
             if(Convert.ToString(control.Tag)=="quota-warning")control.ForeColor=QuotaDanger;
-            if(control is ProviderGlyph||control is AccountButton||control is QuotaTrack)control.Invalidate();
+            if(control is ProviderGlyph||control is AccountButton||control is QuotaTrack||control is ActiveAccountTitle)control.Invalidate();
             ThemeAccounts(control);
         }
     }
@@ -283,9 +303,9 @@ internal static partial class NativePlayer {
         var tools=new TableLayoutPanel{Height=36,ColumnCount=5,RowCount=1,Margin=new Padding(0,0,0,10)};
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));tools.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,12));
         tools.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));tools.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,12));tools.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,148));
-        AccountsRefresh=new AccountButton("↻ Обновить"){Dock=DockStyle.Fill};AccountsRefresh.Click+=delegate{AccountAction("refresh",null,null);};tools.Controls.Add(AccountsRefresh,0,0);
+        AccountsRefresh=new AccountButton("Обновить"){Dock=DockStyle.Fill,Glyph=AccountRefreshGlyph};AccountsRefresh.Click+=delegate{AccountAction("refresh",null,null);};tools.Controls.Add(AccountsRefresh,0,0);
         AccountsAvailable=new AccountButton("Доступный"){Dock=DockStyle.Fill,Primary=true};AccountsAvailable.Click+=delegate{AccountAction("available",null,AccountText(AccountsValue,"activeId"));};tools.Controls.Add(AccountsAvailable,2,0);
-        AccountsAdd=new AccountButton("＋ Добавить аккаунт"){Dock=DockStyle.Fill,AccessibleName="Добавить аккаунт Codex"};AccountsAdd.Click+=delegate{AccountAction("add",null,null);};tools.Controls.Add(AccountsAdd,4,0);
+        AccountsAdd=new AccountButton("Добавить аккаунт"){Dock=DockStyle.Fill,Glyph=AccountAddGlyph,AccessibleName="Добавить аккаунт Codex"};AccountsAdd.Click+=delegate{AccountAction("add",null,null);};tools.Controls.Add(AccountsAdd,4,0);
         AccountsRows.Controls.Add(tools);
         // Keep the preference independently of rebuilt controls.
         bool showRemoved=AccountsShowRemoved;
@@ -325,8 +345,11 @@ internal static partial class NativePlayer {
             var row=item as Dictionary<string,object>;if(row==null)continue;
             bool removed=AccountFlag(row,"removed"),connected=AccountFlag(row,"active");if(removed&&!showRemoved)continue;count++;
             string id=AccountText(row,"id");var card=AccountCard("account-card");
-            card.Controls.Add(AccountLabel((connected?"● ":"")+AccountText(row,"name")+(connected?" · подключён":removed?" · убран":""),360,25,true));
-            card.Controls.Add(AccountLabel(AccountText(row,"email"),360,22,false));
+            string name=AccountText(row,"name"),email=AccountText(row,"email");
+            if(connected)card.Controls.Add(new ActiveAccountTitle{Text=name+" · подключён",Width=360,Height=25,ForeColor=Color.White,
+                Font=new Font("Segoe UI",10,FontStyle.Bold),Margin=new Padding(0,3,0,3),Padding=new Padding(13,0,0,0)});
+            else card.Controls.Add(AccountLabel(name+(removed?" · убран":""),360,25,true));
+            card.Controls.Add(AccountLabel(email,360,22,false));
             var windows=row.ContainsKey("windows")?row["windows"] as Dictionary<string,object>:null;
             foreach(string key in new string[]{"fiveHour","weekly"}) {
                 string label=key=="fiveHour"?"5 часов":"Неделя";
@@ -359,11 +382,16 @@ internal static partial class NativePlayer {
                 var choose=new AccountButton(removed?"Вернуть в список":"Переключиться"){Dock=DockStyle.Fill};
                 choose.Enabled=removed||(!AccountFlag(AccountsValue,"busy")&&AccountFlag(AccountsValue,"nativeReady")&&!string.IsNullOrEmpty(active));
                 choose.Click+=delegate{AccountAction(removed?"restore":"switch",id,active);};actions.Controls.Add(choose,0,0);
-                if(!removed) {
-                    var remove=new AccountButton("Убрать из списка"){Dock=DockStyle.Fill};
-                    remove.Click+=delegate{if(MessageBox.Show(AccountsWindow,"Убрать этот аккаунт из переключателя на ПК, в Telegram и Mini App? Файл авторизации останется на ПК.","Убрать аккаунт",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)==DialogResult.OK)AccountAction("remove",id,null);};
-                    actions.Controls.Add(remove,2,0);
-                }
+                var remove=new AccountButton(removed?"Удалить окончательно":"Убрать из списка"){Dock=DockStyle.Fill};
+                if(removed) {
+                    remove.Enabled=AccountFlag(AccountsValue,"nativeReady")&&!AccountFlag(AccountsValue,"busy")&&active.Length>0;
+                    remove.Click+=delegate{
+                        string confirmation="Удалить сохранённый профиль «"+name+"» ("+email+")?\n\nЕго копия входа и локальные показания будут удалены. Аккаунт OpenAI и подписка останутся.";
+                        if(MessageBox.Show(AccountsWindow,confirmation,"Удалить профиль окончательно",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.OK)
+                            AccountAction("purge",id,active);
+                    };
+                }else remove.Click+=delegate{if(MessageBox.Show(AccountsWindow,"Убрать этот аккаунт из переключателя на ПК, в Telegram и Mini App? Файл авторизации останется на ПК.","Убрать аккаунт",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)==DialogResult.OK)AccountAction("remove",id,null);};
+                actions.Controls.Add(remove,2,0);
                 card.Controls.Add(actions);
             }
             AccountsRows.Controls.Add(card);
@@ -391,7 +419,7 @@ internal static partial class NativePlayer {
         foreach(ColumnStyle column in routerTools.ColumnStyles)routerActions.ColumnStyles.Add(new ColumnStyle(column.SizeType,column.Width));
         RouterChat=new AccountButton("Открыть чат · API"){Dock=DockStyle.Fill,Primary=true,AccessibleName="Новый чат OpenRouter API"};
         RouterChat.Click+=delegate{Send(new{type="openrouterAction",action="chat"});};routerActions.Controls.Add(RouterChat,0,0);
-        RouterDetails=new AccountButton("Страница модели ↗"){Dock=DockStyle.Fill};
+        RouterDetails=new AccountButton("Страница модели"){Dock=DockStyle.Fill,Glyph=AccountOpenGlyph,TrailingGlyph=true};
         RouterDetails.Click+=delegate{Send(new{type="openrouterAction",action="details",modelId=AccountText(OpenRouterValue,"selectedId")});};
         routerActions.Controls.Add(RouterDetails,2,0);router.Controls.Add(routerActions);
         AccountsRows.Controls.Add(router);
@@ -424,7 +452,7 @@ internal static partial class NativePlayer {
     }
     static bool AccountsShowRemoved;
     static int AccountTextHeight(Label label,int width) {
-        return Math.Max(20,TextRenderer.MeasureText(label.Text,label.Font,new Size(Math.Max(40,width),10000),TextFormatFlags.WordBreak).Height+3);
+        return Math.Max(20,TextRenderer.MeasureText(label.Text,label.Font,new Size(Math.Max(40,width-label.Padding.Horizontal),10000),TextFormatFlags.WordBreak).Height+3);
     }
     static void ResizeAccountsContent() {
         if(AccountsRows==null||AccountsSizing)return;AccountsSizing=true;

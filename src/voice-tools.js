@@ -1,22 +1,45 @@
 'use strict';
 
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const { runtimeRoot, pythonForSetup } = require('./runtime');
 const { secretId } = require('./groq-dictation');
 
-function voiceTools(vscode, context, config, changed) {
+const validGroq = key => typeof key === 'string' && /^gsk_[A-Za-z0-9_-]{20,250}$/.test(key);
+const noLocalImport = 'groqLocalImportDisabled';
+
+function localGroqKey(extensionPath) {
+  const python=path.join(process.env.LOCALAPPDATA||'', 'Programs', 'Python', 'Python312', 'python.exe');
+  return new Promise(resolve => execFile(python, [path.join(extensionPath,'src','account-client.py'),'--import-groq'],
+    { windowsHide:true, timeout:3000, maxBuffer:2048, encoding:'utf8' },
+    (error,stdout)=>resolve(!error&&validGroq(stdout)?stdout:undefined)));
+}
+
+function voiceTools(vscode, context, config, changed, reuseLocalGroq=false, readLocalGroq=localGroqKey) {
   let installing = false;
-  const secret = () => context.secrets?.get(secretId);
+  let importing;
+  async function secret() {
+    const saved=await context.secrets?.get(secretId);
+    if(saved||!context.secrets||!reuseLocalGroq||context.globalState.get(noLocalImport,false))return saved;
+    importing??=(async()=>{
+      const local=await readLocalGroq(context.extensionPath);
+      if(!validGroq(local)||context.globalState.get(noLocalImport,false))return undefined;
+      const existing=await context.secrets.get(secretId);
+      if(existing)return existing;
+      await context.secrets.store(secretId,local);
+      return local;
+    })().finally(()=>{importing=undefined;});
+    return importing;
+  }
 
   async function configureGroq() {
     const key = await vscode.window.showInputBox({
       title: 'Groq · API-ключ для диктовки', password: true, ignoreFocusOut: true,
       prompt: 'Groq получает аудио записей только при выборе этого способа. Ключ хранится в VS Code.',
-      validateInput: value => /^gsk_[A-Za-z0-9_-]{20,250}$/.test(value.trim()) ? undefined : 'Ожидается API-ключ Groq (gsk_…).',
+      validateInput: value => validGroq(value.trim()) ? undefined : 'Ожидается API-ключ Groq (gsk_…).',
     });
     if (key === undefined) return;
-    if (!/^gsk_[A-Za-z0-9_-]{20,250}$/.test(key.trim())) throw Error('Некорректный ключ Groq.');
+    if (!validGroq(key.trim())) throw Error('Некорректный ключ Groq.');
     await context.secrets.store(secretId, key.trim());
     changed();
   }
@@ -44,7 +67,11 @@ function voiceTools(vscode, context, config, changed) {
 
   async function setup(action) {
     if (action === 'groq') return configureGroq();
-    if (action === 'groqRemove') { await context.secrets.delete(secretId); changed(); return; }
+    if (action === 'groqRemove') {
+      if(reuseLocalGroq)await context.globalState.update(noLocalImport,true);
+      await importing?.catch(()=>{});
+      await context.secrets.delete(secretId);changed();return;
+    }
     if (action === 'mimvox') {
       await vscode.env.openExternal(vscode.Uri.parse('https://github.com/tarpetos/mimvox#readme'));
       return;

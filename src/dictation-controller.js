@@ -6,6 +6,7 @@ const {spawn}=require('node:child_process');
 const {StringDecoder}=require('node:string_decoder');
 const {runtimeRoot,pythonInVenv}=require('./runtime');
 const {groqTranscribe}=require('./groq-dictation');
+const groqMissing='Groq не подключён. Добавьте API-ключ в разделе «Способ распознавания».';
 
 const fallback='';
 function recordingPath(value,base=path.join(process.env.LOCALAPPDATA||os.tmpdir(),'AgentPC','dictation-v1')) {
@@ -41,7 +42,7 @@ function dictationController(audio,projectRoot,onUpdate=()=>{},options={}) {
       timer=setTimeout(()=>{if(current===revision){controller.abort();abort();audio.send({type:'dictationResult',error:'Ответ Groq не получен. Попробуйте более короткую запись.'});}},90000);
       const key=await options.groqKey?.();
       if(current!==revision)return;
-      if(!key){finish('Сначала добавьте API-ключ Groq в Центре управления.');return;}
+      if(!key){finish(groqMissing);return;}
       if(preparing){finish();return;}
       finish(undefined,await (options.transcribeGroq||groqTranscribe)(file,key,controller.signal));
     }catch(error){
@@ -97,4 +98,4 @@ function dictationController(audio,projectRoot,onUpdate=()=>{},options={}) {
   }
   return {message,cancel,whisperInstalled:()=>Boolean(resolveWhisper()),snapshot(){onUpdate(state);},busy(){return ['preparing','recording','transcribing'].includes(state.phase)||Boolean(child||cloud);},dispose(){abort();}};
 }
-module.exports={dictationController,recordingPath};
+module.exports={dictationController,recordingPath,groqMissing};

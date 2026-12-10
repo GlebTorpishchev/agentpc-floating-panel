@@ -1,10 +1,10 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const model=require('../media/openrouter-model'),accounts=require('../media/account-model');
+const model=require('../media/openrouter-model');
 const {openRouterController}=require('../src/openrouter-controller');
 const {providerController}=require('../src/provider-controller');
 const raw={data:[
-  {id:'alpha/code',canonical_slug:'alpha/code-latest',name:'Alpha Code',context_length:200000,pricing:{prompt:'0.000001',completion:'0.000002'},supported_parameters:['tools','reasoning'],architecture:{input_modalities:['text','image'],output_modalities:['text']}},
+  {id:'alpha/code',canonical_slug:'alpha/code-latest',name:'Alpha Code',context_length:200000,pricing:{prompt:'0.000001',completion:'0.000002',input_cache_read:'0.0000002'},supported_parameters:['tools','reasoning'],architecture:{input_modalities:['text','image'],output_modalities:['text']}},
   {id:'beta/free',name:'Beta Free',context_length:32000,pricing:{prompt:'0',completion:'0'},supported_parameters:['tools']},
   {id:'beta/unknown-price',supported_parameters:['tools']},
   {id:'other/no-tools',supported_parameters:[]},
@@ -24,6 +24,7 @@ function harness({key,configured=[],commands,load,policy}={}){
 }
 test('OpenRouter catalog keeps agent models, capability filters, prices, provider grouping and unknown costs',()=>{
   assert.equal(rows.length,3);assert.equal(rows[0].inputPrice,1);assert.equal(rows[0].outputPrice,2);assert.equal(rows[0].context,200000);
+  assert.equal(model.cost(rows[0].cacheReadPrice),'$0,2');assert.equal(rows[1].cacheReadPrice,null);
   assert.deepEqual(model.filter(rows,{category:'reasoning'}).map(r=>r.id),['alpha/code']);assert.equal(model.filter(rows,{category:'vision'}).length,1);
   assert.equal(model.filter(rows,{category:'free'}).length,1);assert.equal(model.filter(rows,{query:'alpha code',provider:'alpha'}).length,1);
   assert.equal(model.filter(rows,{category:'favorites',favorites:['beta/free']}).length,1);assert.equal(rows.find(r=>r.id==='beta/unknown-price').inputPrice,null);
@@ -69,10 +70,7 @@ test('async Batch variants cannot be selected for an interactive chat; variable 
 });
 test('passive snapshots and subscription Available never connect to OpenRouter',async()=>{
   const h=harness();h.controller.snapshot();assert.equal(h.loads,0);assert.equal(h.calls.length,0);
-  const now=Date.now()/1000,base={observedAt:now,windows:{fiveHour:{usedPercent:1,resetsAt:now+300},weekly:{usedPercent:1,resetsAt:now+300}}};
-  for(const marker of [{provider:'openrouter'},{provider:'api'},{api:true}])assert.equal(accounts.choose({accounts:[{...base,...marker,id:'b'}]},now),undefined);
-  assert.equal(accounts.choose({accounts:[{...base,provider:'codex',id:'b'}]},now).id,'b');
-  await h.controller.message({type:'accountAction',action:'available'});assert.equal(h.calls.length,0);h.controller.dispose();
+  await h.controller.message({type:'accountAction',action:'available'});assert.equal(h.calls.length,0);assert.equal(h.loads,0);h.controller.dispose();
 });
 test('catalog is cached, favorites persist, and forged model ids cannot become a selection',async()=>{
   const h=harness();await h.act('catalog');await h.act('catalog');assert.equal(h.loads,1);

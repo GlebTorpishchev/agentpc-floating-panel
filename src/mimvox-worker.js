@@ -27,6 +27,18 @@ function mimvoxConfigured(){
     return info.isFile()&&info.size>0&&info.size<=513;
   }catch{return false;}
 }
+function checkMimvox(){
+  return new Promise(resolve=>{
+    const key=token();
+    if(!/^[\x21-\x7e]{1,512}$/.test(key)){resolve('setup');return;}
+    const request=http.get({host:'127.0.0.1',port:8765,path:'/health',agent:false,headers:{Authorization:'Bearer '+key}},response=>{
+      response.resume();
+      resolve(response.statusCode===200?'ready':response.statusCode===401||response.statusCode===403?'auth':'offline');
+    });
+    request.setTimeout(3000,()=>request.destroy());
+    request.once('error',()=>resolve('offline'));
+  });
+}
 
 // Match the existing workers' message/kill interface without launching a
 // second process. No redirect, LAN address or proxy is accepted here.
@@ -46,7 +58,10 @@ function createMimvoxWorker(configuredVoice){
       if(!closed)client.emit('message',reason?{type:'error',reason}:{type:'audio',id:message.id,audio:audio.toString('base64')});
     };
     const request=http.request({host:'127.0.0.1',port:8765,path:'/v1/audio/speech',method:'POST',headers,agent:false},response=>{
-      if(response.statusCode!==200){finish(response.statusCode===504?'LOCAL_TTS_TIMEOUT':'LOCAL_TTS');response.destroy();return;}
+      if(response.statusCode!==200){
+        const code=response.statusCode;finish(code===504?'LOCAL_TTS_TIMEOUT':code===401||code===403?'LOCAL_TTS_AUTH':'LOCAL_TTS');
+        response.destroy();return;
+      }
       const chunks=[];let size=0;
       response.on('data',chunk=>{size+=chunk.length;if(size<=limit)chunks.push(chunk);else{finish('LOCAL_TTS');response.destroy();}});
       response.once('error',()=>finish('LOCAL_TTS'));
@@ -58,10 +73,10 @@ function createMimvoxWorker(configuredVoice){
     });
     pending=request;
     const timer=setTimeout(()=>{finish('LOCAL_TTS_TIMEOUT');request.destroy();},160000);
-    request.once('error',()=>finish('LOCAL_TTS'));
+    request.once('error',error=>finish(error.code==='ECONNREFUSED'?'LOCAL_TTS_OFFLINE':'LOCAL_TTS'));
     request.end(body,callback);
   };
   return client;
 }
 
-module.exports={createMimvoxWorker,mimvoxConfigured};
+module.exports={createMimvoxWorker,mimvoxConfigured,checkMimvox};

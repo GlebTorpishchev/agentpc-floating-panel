@@ -2,7 +2,7 @@
   "name": "svetlana-reader",
   "displayName": "Плавающая панель VS Code",
   "description": "Озвучка ответов, диктовка и подключения к ИИ в Центре управления VS Code.",
-  "version": "0.11.3",
+  "version": "0.11.4",
   "publisher": "agentpc-tools",
   "engines": {
     "vscode": "^1.146.0"
@@ -78,9 +78,30 @@
         "command": "svetlana.openrouter",
         "title": "OpenRouter: выбрать модель API",
         "category": "Плавающая панель"
+      },
+      {
+        "command": "svetlana.speedSettings",
+        "title": "Настроить кнопки скорости",
+        "category": "Плавающая панель"
+      },
+      {
+        "command": "svetlana.keyboardSettings",
+        "title": "Настроить горячие клавиши",
+        "category": "Плавающая панель"
+      },
+      {
+        "command": "svetlana.checkUpdate",
+        "title": "Проверить обновления",
+        "category": "Плавающая панель"
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "svetlana.checkUpdate",
+          "when": "svetlana.publicEdition"
+        }
+      ],
       "editor/title": [
         {
           "command": "svetlana.select",

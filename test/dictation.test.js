@@ -7,7 +7,7 @@ const os=require('node:os');
 const vm=require('node:vm');
 const {EventEmitter}=require('node:events');
 
-function harness(){
+function harness(options={}){
   const children=[],sent=[],removed=[],timers=new Set();
   const fakeFs={existsSync:()=>true,unlinkSync:file=>removed.push(file)};
   const fakeSpawn=(exe,args,options)=>{
@@ -15,9 +15,9 @@ function harness(){
     children.push({child,exe,args,options});return child;
   };
   const module={exports:{}};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/dictation-controller.js'),'utf8'),{module,process,Buffer,require:name=>name==='node:fs'?fakeFs:name==='node:child_process'?{spawn:fakeSpawn}:name.startsWith('./')?require('../src/'+name.slice(2)):require(name),setTimeout:fn=>{timers.add(fn);return fn;},clearTimeout:fn=>timers.delete(fn)});
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/dictation-controller.js'),'utf8'),{module,process,Buffer,AbortController,require:name=>name==='node:fs'?fakeFs:name==='node:child_process'?{spawn:fakeSpawn}:name.startsWith('./')?require('../src/'+name.slice(2)):require(name),setTimeout:fn=>{timers.add(fn);return fn;},clearTimeout:fn=>timers.delete(fn)});
   const updates=[];
-  const controller=module.exports.dictationController({send:value=>sent.push(value)},()=>path.resolve('neutral-project'),value=>updates.push(value));
+  const controller=module.exports.dictationController({send:value=>sent.push(value)},()=>path.resolve('neutral-project'),value=>updates.push(value),options);
   const recording=path.join(process.env.LOCALAPPDATA||os.tmpdir(),'AgentPC','dictation-v1','recording-'+'a'.repeat(32)+'.wav');
   function finish(index,value,code=0){children[index].child.stdout.emit('data',Buffer.from(JSON.stringify(value)));children[index].child.emit('close',code);}
   return {controller,children,sent,removed,recording,finish,paths:module.exports,updates};
@@ -56,6 +56,29 @@ test('unified window receives recording time, local transcript and explicit inse
   h.controller.message({type:'dictationState',phase:'ready',text:'Черновик',seconds:0});h.controller.snapshot();assert.equal(h.updates.at(-1).text,'Черновик');
   h.controller.message({type:'dictationInserted',ok:true});assert.equal(h.updates.at(-1).inserted,true);assert.equal(h.updates.at(-1).text,'Черновик');
   assert.equal(h.children.length,0);h.controller.dispose();
+});
+
+test('Groq without a key reports a visible error before starting the microphone',async()=>{
+  const h=harness({engine:()=> 'groq',groqKey:async()=>undefined,transcribeGroq:()=>assert.fail('audio not authorized')});
+  h.controller.message({type:'dictationPrepare'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(h.sent[0].error,/Groq не подключён/);
+  assert.equal(h.sent.some(value=>value.type==='dictationReady'),false);
+  assert.equal(h.children.length,0);h.controller.dispose();
+});
+test('only the private panel can import a stored Groq key, and removal does not silently reimport it',async()=>{
+  const {voiceTools}=require('../src/voice-tools');
+  const state=new Map(),storage=new Map();let reads=0;
+  const context={globalState:{get:key=>state.get(key),update:async(key,value)=>state.set(key,value)},
+    secrets:{get:async key=>storage.get(key),store:async(key,value)=>storage.set(key,value),delete:async key=>storage.delete(key)}};
+  const sample='gsk_'+'example-not-a-real-key';
+  const source=async()=>{reads++;return sample;};
+  assert.equal(await voiceTools({},context,()=>{},()=>{},false,source).secret(),undefined);
+  const tools=voiceTools({},context,()=>{},()=>{},true,source);
+  assert.deepEqual(await Promise.all([tools.secret(),tools.secret()]),[sample,sample]);
+  assert.equal(reads,1);assert.equal(storage.size,1);
+  await tools.setup('groqRemove');
+  assert.equal(await tools.secret(),undefined);assert.equal(reads,1);assert.equal(storage.size,0);
 });
 
 test('Groq receives only an explicit WAV at the fixed endpoint and never falls back',async t=>{

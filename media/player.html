@@ -15,7 +15,7 @@
   <p id="dictation-status" class="muted" role="status" aria-live="polite">Нажмите микрофон, чтобы начать запись</p>
 </div>
 <div id="dictation-result" hidden><label class="small muted" for="transcript">Распознанный текст · можно исправить</label><textarea id="transcript" rows="4" maxlength="50000" placeholder="Здесь появится ваша диктовка"></textarea><div class="draft-actions"><button id="insert" class="primary">Вставить в текущий чат</button><span id="insert-status" class="small muted" role="status">Без отправки сообщения</span></div></div>
-<details class="engine-details">
+<details class="engine-details" id="dictation-options">
   <summary>Способ распознавания</summary>
   <label class="engine-field" for="dictation-engine">Движок
     <select id="dictation-engine"><option value="whisper">Whisper · на компьютере</option><option value="groq">Groq · облачный API</option></select>
@@ -31,6 +31,7 @@
 <div class="engine-meta">
   <p id="tts-requirements" class="small muted"></p>
   <div class="buttons"><button id="voice-sample" class="quiet small">▶ Пример голоса</button><button id="voice-setup" class="quiet small" hidden></button><button id="voice-refresh" class="quiet small" hidden>Проверить подключение</button></div>
+  <p id="mimvox-status" class="small muted" role="status" hidden></p>
 </div></details>
 <p id="source" class="small muted">Выберите завершённый ответ Codex</p>
 <div class="buttons"><button id="read" class="primary"><span class="action-spinner" aria-hidden="true"></span><svg class="read-speaker" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/></svg><span id="read-label">Озвучить ответ</span><span class="speech-wave" aria-hidden="true"><i></i><i></i><i></i></span></button><button id="stop" hidden disabled>■ Стоп</button><button id="select" class="quiet">Выбрать ответ</button></div>
@@ -38,7 +39,7 @@
 <div class="progress"><span id="position">0:00</span><input id="seek" type="range" min="0" max="100" value="0" step="0.1" aria-label="Позиция в текущем фрагменте" disabled><span id="duration">0:00</span></div>
 <div class="speedrow"><label for="speed">Скорость</label><output id="speedvalue">1,15×</output></div>
 <input id="speed" type="range" min="0.5" max="2" step="0.05" value="1.15" aria-label="Скорость воспроизведения">
-<div id="presets" class="presets" aria-label="Варианты скорости"></div>
+<div class="speed-actions"><div id="presets" class="presets" aria-label="Варианты скорости"></div><button id="speed-settings" class="quiet small" title="Добавить или убрать скорости">Настроить скорости</button></div>
 <details><summary>Текст для озвучки</summary><p id="text" class="text">После выбора ответа его текст появится здесь.</p></details>
 </section>
 <section class="section" aria-labelledby="subscriptions-heading">
@@ -47,7 +48,7 @@
 <div class="section-heading"><h2 id="accounts-heading" class="brand-heading"><span id="codex-brand" class="brand brand-openai" role="img" aria-label="OpenAI"></span>Аккаунты Codex</h2><span id="connection" class="tag">Подключение…</span></div>
 <div id="codex-official" class="buttons" hidden><button id="codex-open" class="quiet">Открыть Codex</button><span class="small muted">Вход и смена профиля — в расширении Codex.</span></div>
 <div id="codex-helper">
-<div class="buttons account-tools"><button id="accounts-refresh" class="quiet">↻ Обновить</button><button id="accounts-available" class="primary" disabled title="Проверить показания и выбрать другой аккаунт со свободными лимитами">Доступный</button><button id="accounts-add" class="quiet account-add">＋ Добавить аккаунт</button></div>
+<div class="buttons account-tools"><button id="accounts-refresh" class="quiet icon-label"><svg class="command-glyph refresh-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v5h-5M4 20v-5h5"/><path d="M4.9 9a7.5 7.5 0 0 1 12.4-2.8L20 9M4 15l2.7 2.8A7.5 7.5 0 0 0 19.1 15"/></svg>Обновить</button><button id="accounts-available" class="primary" disabled title="Выбрать другой аккаунт с остатком лимитов или наступившим сбросом">Доступный</button><button id="accounts-add" class="quiet account-add icon-label"><svg class="command-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Добавить аккаунт</button></div>
 <div id="account-login" class="login-row" hidden>
   <span id="login-status" class="small muted" role="status"></span>
   <div class="account-actions">
@@ -57,7 +58,7 @@
 </div>
 <p id="accounts-status" class="small muted" role="status" aria-live="polite">Подключаюсь к помощнику ПК…</p><div id="accounts-list" class="account-list"></div>
 <label class="removed-toggle small muted"><input id="show-removed" type="checkbox">Показать убранные аккаунты</label>
-<details class="small muted"><summary>О данных и добавлении аккаунтов</summary><p>«Добавить аккаунт» открывает вход ChatGPT в браузере на ПК. Текущий аккаунт сохраняется; новый появится в списке после успешного входа. «Убрать» скрывает аккаунт в списке; исходный файл остаётся на ПК.</p><p>Другой аккаунт показывает последние известные данные. После времени сброса «Доступный» сначала проверяет новую квоту; переключение — только с подтверждённым остатком обоих лимитов.</p></details>
+<details class="small muted"><summary>О данных и добавлении аккаунтов</summary><p>«Добавить аккаунт» открывает вход в браузере, не меняя текущий профиль. «Убрать» только скрывает профиль. Сохранённую копию входа можно удалить окончательно из убранных аккаунтов.</p><p>«Доступный» предпочитает профиль с подтверждённым остатком обоих лимитов. Если такого нет, выбирает профиль, у которого наступил сброс и нет другого исчерпанного лимита.</p></details>
 </div>
 </div>
 <div class="provider-block">
@@ -69,17 +70,17 @@
 <section class="section api-section" aria-labelledby="openrouter-heading">
 <h2 class="group-heading">Поставщики API</h2>
 <div class="section-heading"><h2 id="openrouter-heading" class="brand-heading"><span class="brand brand-openrouter" role="img" aria-label="OpenRouter"></span>OpenRouter</h2><span class="api-label">API · отдельная оплата</span></div>
-<div class="buttons"><button id="router-key" class="quiet">Добавить API-ключ</button><button id="router-catalog" class="quiet"><svg class="refresh-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5m5 0a8 8 0 1 0-2 5"/></svg> Каталог моделей</button></div>
+<div class="buttons"><button id="router-key" class="quiet">Добавить API-ключ</button><button id="router-catalog" class="quiet icon-label"><svg class="command-glyph refresh-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4v5h-5M4 20v-5h5"/><path d="M4.9 9a7.5 7.5 0 0 1 12.4-2.8L20 9M4 15l2.7 2.8A7.5 7.5 0 0 0 19.1 15"/></svg>Каталог моделей</button></div>
 <p id="router-status" class="small muted" role="status">Ключ вводится в защищённом поле VS Code.</p>
 <div id="router-browser" hidden>
 <div class="router-filters"><label>Поиск<input id="router-search" type="search" placeholder="Название модели или поставщик" maxlength="100"></label><label>Поставщик<select id="router-provider"><option value="">Все поставщики</option></select></label><label>Категория<select id="router-category"><option value="all">Все для агента</option><option value="favorites">Избранные</option><option value="reasoning">С рассуждением</option><option value="vision">С изображениями</option><option value="free">Бесплатные</option></select></label></div>
-<label class="router-select-label" for="router-model">Модель для нового API-чата <span id="router-count" class="muted"></span></label><select id="router-model" aria-label="Модель OpenRouter"></select>
-<div class="router-choice"><div><p id="router-model-info" class="small muted"></p><dl id="router-specs" class="router-specs" hidden></dl><button id="router-details" class="quiet small" hidden>Страница модели ↗</button></div><button id="router-favorite" class="quiet" aria-label="Добавить модель в избранное" aria-pressed="false">☆</button></div>
-<p class="small muted">Базовые цены в USD. Фактический тариф и кэширование — на странице модели.</p>
+<label class="router-select-label" for="router-model">Модель для нового API-чата <span id="router-count" class="muted"></span></label><select id="router-model" aria-label="Модель OpenRouter" aria-describedby="router-price-hint"></select>
+<div class="router-choice"><div><p id="router-model-info" class="small muted"></p><dl id="router-specs" class="router-specs" hidden></dl><button id="router-details" class="quiet small icon-label" hidden>Страница модели<svg class="command-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h14v-5M12 12l7-7m-6 0h6v6"/></svg></button></div><button id="router-favorite" class="quiet" aria-label="Добавить модель в избранное" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.7l2.9 5.9 6.5 1-4.7 4.6 1.1 6.5-5.8-3.1-5.8 3.1 1.1-6.5-4.7-4.6 6.5-1z"/></svg></button></div>
+<p id="router-price-hint" class="small muted">Цены в USD за 1 млн токенов. Тарифы поставщиков — на странице модели.</p>
 </div>
 <div class="buttons"><button id="router-chat" class="primary" disabled>Открыть чат · API</button><span class="small muted">Новый диалог · без отправки сообщения</span></div>
 
-<div class="provider-block buttons"><button id="other-api" class="quiet">Добавить поставщика API ↗</button><span class="small muted">В VS Code: Add Models → поставщик или Custom Endpoint.</span></div>
+<div class="provider-block buttons"><button id="other-api" class="quiet icon-label">Добавить поставщика API<svg class="command-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h14v-5M12 12l7-7m-6 0h6v6"/></svg></button><span class="small muted">В VS Code: Add Models → поставщик или Custom Endpoint.</span></div>
 </section>
-<footer class="panel-footer"><section class="appearance" aria-labelledby="appearance-heading"><h2 id="appearance-heading" class="eyebrow">Оформление</h2><div class="appearance-card"><div class="appearance-caption"><strong>Акцентный цвет</strong><span id="accent-name" class="muted">Фиолетовый</span></div><div id="accent-colors" class="accent-colors" role="group" aria-label="Акцентный цвет"></div><label class="vivid-row" for="accent-vivid"><span><strong>Яркие акценты</strong><small class="muted">Насыщенные цвета вместо пастельных</small></span><input id="accent-vivid" class="switch" type="checkbox" role="switch"></label><label class="vivid-row" for="quota-mono"><span><strong>Монохромные лимиты</strong><small class="muted">Белый остаток вместо цветного</small><span class="quota-preview" aria-hidden="true" hidden></span></span><input id="quota-mono" class="switch" type="checkbox" role="switch"></label></div></section><div class="footer-copy"><span id="tts-privacy">Озвучка · Microsoft Edge, выбранный текст передаётся Microsoft.</span><br><span id="dictation-privacy">Диктовка · локальный Whisper, запись только по нажатию.</span><br>Ctrl+Alt+Shift+R — озвучить · Ctrl+Alt+Shift+S — остановить</div></footer>
+<footer class="panel-footer"><section class="appearance" aria-labelledby="appearance-heading"><h2 id="appearance-heading" class="eyebrow">Оформление</h2><div class="appearance-card"><div class="appearance-caption"><strong>Акцентный цвет</strong><span id="accent-name" class="muted">Синий</span></div><div id="accent-colors" class="accent-colors" role="group" aria-label="Акцентный цвет"></div><label class="vivid-row" for="accent-vivid"><span><strong>Яркие акценты</strong><small class="muted">Насыщенные цвета вместо пастельных</small></span><input id="accent-vivid" class="switch" type="checkbox" role="switch"></label><label class="vivid-row" for="quota-mono"><span><strong>Монохромные лимиты</strong><small class="muted">Белый остаток вместо цветного</small></span><input id="quota-mono" class="switch" type="checkbox" role="switch"></label></div></section><div class="footer-copy"><span id="tts-privacy">Озвучка · Microsoft Edge, выбранный текст передаётся Microsoft.</span><br><span id="dictation-privacy">Диктовка · локальный Whisper, запись только по нажатию.</span><div class="buttons footer-actions"><button id="keyboard-settings" class="quiet small">Горячие клавиши</button><button id="check-update" class="quiet small" hidden>Проверить обновления</button></div></div></footer>
 </main><script nonce="__NONCE__" src="__MODEL__"></script><script nonce="__NONCE__" src="__ROUTER__"></script><script nonce="__NONCE__" src="__APPEARANCE__"></script><script nonce="__NONCE__" src="__SPEECH__"></script><script nonce="__NONCE__" src="__PORTABLE__"></script><script nonce="__NONCE__" src="__SCRIPT__"></script></body></html>

@@ -37,6 +37,12 @@ internal static partial class NativePlayer {
     sealed class ToolbarForm : Form {
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams { get { var p=base.CreateParams;p.ExStyle|=0x08000000|0x80;return p; } }
+        protected override bool ProcessDialogKey(Keys keyData) {
+            // Enter belongs to VS Code's current Quick Pick, not to an
+            // accidentally focused button on this non-activating toolbar.
+            if((keyData&Keys.KeyCode)==Keys.Enter)return true;
+            return base.ProcessDialogKey(keyData);
+        }
     }
     enum VoiceMotion { Idle, Loading, Recording, Playing }
     sealed class VoiceButton : Button {
@@ -99,6 +105,8 @@ internal static partial class NativePlayer {
     const double SpeedHighlightDuration=.24;
     static double SpeedHighlightUntil;
     static bool ShowStop;
+    static bool SelectingAnswer;
+    static double[] SpeedPresets={.85,1,1.1,1.15,1.25,1.35,1.5,1.75,2};
     static string ReadHint="";
     static bool HintShown;
     static double ToolbarX=1,ToolbarY=1;
@@ -170,7 +178,7 @@ internal static partial class NativePlayer {
     static void Command(Dictionary<string, object> data) {
         try {
             var type = (string)data["type"];
-            if(type == "dictationToggle") { LocalDictation.Toggle();
+            if(type == "dictationToggle") { if(Toolbar==null)BuildToolbar();LocalDictation.Toggle();
             } else if(type == "dictationMode") { LocalDictation.SetGroq(AccountFlag(data,"groq"));
             } else if(type == "dictationInline") { LocalDictation.SetInline(data.ContainsKey("visible")&&(bool)data["visible"]);
             } else if(type == "dictationInsert") { LocalDictation.Insert(data.ContainsKey("text")?data["text"] as string:null);
@@ -212,6 +220,15 @@ internal static partial class NativePlayer {
                 Set(Session, SessionType, "Position", TimeSpan.FromSeconds(Math.Max(0, Number(data, "seconds", 0))));
             } else if(type == "popup") {
                 Speed = Number(data, "speed", Speed); ShowPopup();
+            } else if(type == "speedPresets") {
+                var values=data["values"] as System.Collections.IEnumerable;
+                var presets=new SortedSet<double>();
+                if(values!=null)foreach(var value in values) {
+                    if(!(value is double||value is decimal||value is int))continue;
+                    double candidate=Convert.ToDouble(value,CultureInfo.InvariantCulture);
+                    if(candidate>=.5&&candidate<=2&&Math.Abs(candidate*20-Math.Round(candidate*20))<.001)presets.Add(candidate);
+                }
+                if(presets.Count>0){SpeedPresets=new List<double>(presets).ToArray();if(Popup!=null)Popup.Close();}
             } else if(type == "toolbar") {
                 Speed = Number(data, "speed", Speed);ToolbarX=Number(data,"x",ToolbarX);ToolbarY=Number(data,"y",ToolbarY);AttachToolbar(new IntPtr((long)Number(data,"owner",0)),(uint)Number(data,"parentPid",0));
             } else if(type == "position") {
@@ -221,6 +238,8 @@ internal static partial class NativePlayer {
             } else if(type == "ui") {
                 Speed = Number(data, "speed", Speed);
                 string phase = data.ContainsKey("phase") ? (string)data["phase"] : "idle";
+                SelectingAnswer=phase=="choosing";
+                if(SelectingAnswer&&Popup!=null&&Popup.Visible)ReturnToEditor();
                 if(Toolbar!=null){
                     bool loading=phase=="preparing"||phase=="buffering";
                     ShowStop=data.ContainsKey("canStop")&&(bool)data["canStop"];
@@ -334,6 +353,14 @@ internal static partial class NativePlayer {
             if(name=="play")g.FillPolygon(brush,new Point[]{new Point(5,2),new Point(13,8),new Point(5,14)});
             if(name=="stop")g.FillRectangle(brush,4,4,9,9);
             if(name=="open"){g.DrawLines(pen,new Point[]{new Point(7,3),new Point(3,3),new Point(3,13),new Point(13,13),new Point(13,9)});g.DrawLine(pen,7,9,13,3);g.DrawLines(pen,new Point[]{new Point(9,3),new Point(13,3),new Point(13,7)});}
+            if(name=="add"){pen.StartCap=pen.EndCap=LineCap.Round;g.DrawLine(pen,3,8,13,8);g.DrawLine(pen,8,3,8,13);}
+            if(name=="refresh"){
+                pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
+                g.DrawLines(pen,new[]{new PointF(13.3f,2.7f),new PointF(13.3f,6),new PointF(10,6)});
+                g.DrawLines(pen,new[]{new PointF(2.7f,13.3f),new PointF(2.7f,10),new PointF(6,10)});
+                g.DrawBezier(pen,3.3f,6,4.7f,2.6f,8.9f,2.1f,11.5f,4.1f);g.DrawLine(pen,11.5f,4.1f,13.3f,6);
+                g.DrawLine(pen,2.7f,10,4.5f,11.9f);g.DrawBezier(pen,4.5f,11.9f,7.1f,13.9f,11.3f,13.4f,12.7f,10);
+            }
             if(name=="microphone"){g.DrawArc(pen,5,1,6,6,180,180);g.DrawLine(pen,5,4,5,7);g.DrawLine(pen,11,4,11,7);g.DrawArc(pen,5,4,6,6,0,180);g.DrawArc(pen,2,4,12,9,0,180);g.DrawLine(pen,8,13,8,15);g.DrawLine(pen,5,15,11,15);}
         }return image;
     }
@@ -396,7 +423,7 @@ internal static partial class NativePlayer {
         };
         UpdateSpeedButton();
         Tips.SetToolTip(SpeakButton,"Озвучить последний ответ");Tips.SetToolTip(StopButton,"Остановить озвучку");Tips.SetToolTip(SpeedButton,"Скорость озвучки");Tips.SetToolTip(open,"Центр управления · диктовка, озвучка, аккаунты и API");
-        SpeakButton.Click+=delegate{Send(new{type="button",command="read"});};StopButton.Click+=delegate{Send(new{type="button",command="stop"});};SpeedButton.Click+=delegate{ShowPopup();};open.Click+=delegate{Send(new{type="button",command="open"});};
+        SpeakButton.Click+=delegate{ReturnToEditor();Send(new{type="button",command="read"});};StopButton.Click+=delegate{Send(new{type="button",command="stop"});};SpeedButton.Click+=delegate{ShowPopup();};open.Click+=delegate{Send(new{type="button",command="open"});};
         var grip=new Panel{Width=12,Height=28,Margin=new Padding(4,1,1,1),Cursor=Cursors.SizeAll,AccessibleName="Перетащить панель озвучки"};
         grip.Paint+=delegate(object sender,PaintEventArgs e){using(var brush=new SolidBrush(Color.FromArgb(150,150,150))){for(int y=8;y<=18;y+=5){e.Graphics.FillEllipse(brush,3,y,2,2);e.Graphics.FillEllipse(brush,8,y,2,2);}}};
         Tips.SetToolTip(grip,"Перетащить панель. Положение запоминается.");
@@ -440,11 +467,21 @@ internal static partial class NativePlayer {
         if(PopupDelay==null){PopupDelay=new System.Windows.Forms.Timer{Interval=5000};PopupDelay.Tick+=delegate{PopupDelay.Stop();if(Popup!=null)Popup.Close();};}
         PopupDelay.Stop();PopupDelay.Start();
     }
+    static void ReturnToEditor() {
+        if(Popup!=null&&Popup.Visible)Popup.Close();
+        if(Owner!=IntPtr.Zero&&GetForegroundWindow()!=Owner&&IsWindow(Owner))SetForegroundWindow(Owner);
+    }
     static void ShowPopup() {
+        if(SelectingAnswer)return;
         if(Popup!=null&&Popup.Visible){Popup.Close();return;}
         if(Popup != null) { Popup.Dispose(); }
         IntPtr owner = Owner!=IntPtr.Zero?Owner:GetForegroundWindow();
-        var panel = new FlowLayoutPanel { Width = 264, Height = 212, Padding = new Padding(7), BackColor = Color.FromArgb(32,32,32), FlowDirection = FlowDirection.LeftToRight };
+        var cursor=Toolbar!=null&&Toolbar.Visible?SpeedButton.PointToScreen(new Point(SpeedButton.Width/2,0)):Cursor.Position;
+        var area=Screen.FromPoint(cursor).WorkingArea;
+        int menuHeight=84+((SpeedPresets.Length+2)/3)*38;
+        int height=Math.Min(menuHeight,area.Height-24);
+        var panel=new FlowLayoutPanel { Width=264+(height<menuHeight?SystemInformation.VerticalScrollBarWidth:0), Height=height,
+            AutoScroll=height<menuHeight, Padding=new Padding(7), BackColor=Color.FromArgb(32,32,32), FlowDirection=FlowDirection.LeftToRight };
         var heading = new Label { Text = "Скорость озвучки", Width = 244, Height = 26, ForeColor = Color.White, Font = new Font("Segoe UI", 10), TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3) };
         panel.Controls.Add(heading);
         var valueLabel = new Label { Width = 158, Height = 32, ForeColor = Color.White, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 11), Margin = new Padding(3) };
@@ -453,7 +490,7 @@ internal static partial class NativePlayer {
         plus.Click += delegate { ChangeSpeed(Speed + .05, valueLabel);DelayPopupClose(); };
         panel.Controls.Add(minus); panel.Controls.Add(valueLabel); panel.Controls.Add(plus);
         valueLabel.Text = Speed.ToString("0.##", CultureInfo.GetCultureInfo("ru-RU")) + "×";
-        foreach(double number in new double[] { .85, 1, 1.1, 1.15, 1.25, 1.35, 1.5, 1.75, 2 }) {
+        foreach(double number in SpeedPresets) {
             double preset = number;
             var button = Button(number.ToString("0.##", CultureInfo.GetCultureInfo("ru-RU")) + "×", 76);
             button.FlatAppearance.BorderSize=0;
@@ -471,7 +508,6 @@ internal static partial class NativePlayer {
             if(e.CloseReason==ToolStripDropDownCloseReason.AppFocusChange){uint p;GetWindowThreadProcessId(GetForegroundWindow(),out p);if(p==(uint)Process.GetCurrentProcess().Id)e.Cancel=true;}
         };
         Popup.Closed += delegate(object sender,ToolStripDropDownClosedEventArgs e) { if(PopupDelay!=null)PopupDelay.Stop();if(PopupAnimation!=null)PopupAnimation.Stop();Send(new { type = "popupClosed",reason=e.CloseReason.ToString() }); };
-        var cursor = Toolbar!=null&&Toolbar.Visible?SpeedButton.PointToScreen(new Point(SpeedButton.Width/2,0)):Cursor.Position; var area = Screen.FromPoint(cursor).WorkingArea;
         int x = Math.Min(Math.Max(area.Left, cursor.X - panel.Width/2), area.Right - panel.Width - 4);
         int y = cursor.Y - panel.Height - 10;
         if(y < area.Top) y = Math.Min(cursor.Y + 24, area.Bottom - panel.Height);

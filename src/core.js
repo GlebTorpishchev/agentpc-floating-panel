@@ -6,7 +6,6 @@ const {speechBlocks,looksLikeCode}=require('./speech-blocks');
 const {spokenEnglish}=require('./speech-english');
 const {localStress,mimvoxNames}=require('./speech-stress');
 
-const PRESETS = [0.85, 1, 1.1, 1.15, 1.25, 1.35, 1.5, 1.75, 2];
 function speedValue(value) {
   const n = Number(value);
   return Number.isFinite(n) ? Math.round(Math.max(0.5, Math.min(2, n)) * 20) / 20 : 1.15;
@@ -74,6 +73,18 @@ function answersFrom(records, limit = 5) {
   }
   return result;
 }
+function lastUserMessage(records) {
+  for(let index=records.length-1;index>=0;index--){
+    const row=records[index],payload=row?.payload;
+    const userEvent=row?.type==='event_msg'&&payload?.type==='user_message';
+    const userItem=row?.type==='response_item'&&payload?.role==='user'&&Array.isArray(payload.content)&&payload.content.some(item=>
+      item?.type==='input_image'||typeof item?.text==='string'&&item.text.trim()&&
+        !/^(?:<(?:environment_context|user_instructions|system-reminder|skills_instructions|permissions|collaboration_mode|turn_aborted)(?:>|\s)|# AGENTS\.md instructions)/i.test(item.text.trim()));
+    const timestamp=Date.parse(row?.timestamp);
+    if((userEvent||userItem)&&Number.isFinite(timestamp))return new Date(timestamp).toISOString();
+  }
+  return '';
+}
 async function safeSessionFile(root, filename) {
   const base = await fs.realpath(root);
   const target = await fs.realpath(filename);
@@ -102,31 +113,33 @@ async function readSession(root, filename, limit = 5) {
     const meta = first?.type === 'session_meta' ? first.payload : undefined;
     if (meta?.source !== 'vscode' || typeof meta.id !== 'string') return null;
     let size = Math.min(stat.size, 512 * 1024);
-    let answers = [];
+    let answers = [],lastUserAt='';
     while (size > 0) {
       const start = stat.size - size;
       const buffer = Buffer.alloc(size);
       const { bytesRead } = await handle.read(buffer, 0, size, start);
-      answers = answersFrom(parseLines(buffer.subarray(0, bytesRead).toString('utf8'), start > 0), limit);
-      if (answers.length >= limit || size === stat.size || size >= 16 * 1024 * 1024) break;
+      const records=parseLines(buffer.subarray(0, bytesRead).toString('utf8'),start>0);
+      answers=answersFrom(records,limit);lastUserAt=lastUserMessage(records);
+      if (answers.length>=limit&&lastUserAt||size===stat.size||size>=16*1024*1024)break;
       size = Math.min(stat.size, size * 2, 16 * 1024 * 1024);
     }
-    return { id: meta.id, cwd: meta.cwd || '', timestamp: meta.timestamp || '', file: target, answers, mtime: stat.mtimeMs };
+    return { id: meta.id, cwd: meta.cwd || '', timestamp: meta.timestamp || '', file: target, answers, mtime: stat.mtimeMs, lastUserAt };
   } finally { await handle.close(); }
 }
 async function discoverSessions(root, now = new Date()) {
   const candidates = [];
-  for (let day = 0; day < 21; day++) {
-    const date = new Date(now.getTime() - day * 86400000);
-    const dir = path.join(root, String(date.getFullYear()), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0'));
-    let files;
-    try { files = await fs.readdir(dir, { withFileTypes: true }); } catch { continue; }
-    for (const item of files) {
-      if (!item.isFile() || !item.name.startsWith('rollout-') || !item.name.endsWith('.jsonl')) continue;
-      const file = path.join(dir, item.name);
-      const stat = await fs.stat(file).catch(() => null);
-      if (stat) candidates.push({ file, mtime: stat.mtimeMs });
-    }
+  const cutoff=now.getTime()-21*86400000;
+  const entries=await fs.readdir(root,{recursive:true,withFileTypes:true}).catch(()=>[]);
+  // Old conversations can be resumed today; a rollout directory's date is
+  // its creation date, not the date the user last wrote in the conversation.
+  const files=entries.filter(item=>item.isFile()&&/^rollout-.+\.jsonl$/.test(item.name))
+    .map(item=>path.join(item.parentPath,item.name));
+  for(let start=0;start<files.length;start+=48){
+    const batch=await Promise.all(files.slice(start,start+48).map(async file=>{
+      const stat=await fs.stat(file).catch(()=>null);
+      return stat&&stat.mtimeMs>=cutoff?{file,mtime:stat.mtimeMs}:null;
+    }));
+    candidates.push(...batch.filter(Boolean));
   }
   candidates.sort((a, b) => b.mtime - a.mtime);
   const sessions = [];
@@ -134,6 +147,7 @@ async function discoverSessions(root, now = new Date()) {
     const session = await readSession(root, candidate.file, 1).catch(() => null);
     if (session?.answers.length) sessions.push(session);
   }
-  return sessions.sort((a, b) => String(b.answers[0].timestamp).localeCompare(String(a.answers[0].timestamp)));
+  const activity=session=>session.lastUserAt||session.answers[0].timestamp;
+  return sessions.sort((a,b)=>activity(b).localeCompare(activity(a))||a.id.localeCompare(b.id));
 }
-module.exports = { PRESETS, speedValue, speechText, prepareSpeech, chunksOf, parseLines, answersFrom, readSession, discoverSessions, safeSessionFile };
+module.exports = { speedValue, speechText, prepareSpeech, chunksOf, parseLines, answersFrom, readSession, discoverSessions, safeSessionFile };

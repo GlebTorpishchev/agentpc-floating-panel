@@ -37,19 +37,20 @@
         ['Выход / 1 млн токенов',router.cost(row.outputPrice)],
         ['Контекст',router.tokens(row.context)],
         ['Возможности',features],
+        ...(row.cacheReadPrice!=null?[['Чтение кэша / 1 млн токенов',router.cost(row.cacheReadPrice)]]:[]),
         ...(row.variablePrice?[['Тариф','Зависит от поставщика или времени']]:[]),
       ]){
         const field=node('div');field.append(node('dt',label),node('dd',value));specs.append(field);
       }
     }
-    el('router-favorite').disabled=!row||routerState.busy;el('router-favorite').textContent=favorite?'★':'☆';el('router-favorite').setAttribute('aria-pressed',String(favorite));
+    el('router-favorite').disabled=!row||routerState.busy;el('router-favorite').setAttribute('aria-pressed',String(favorite));
     el('router-favorite').setAttribute('aria-label',favorite?'Убрать модель из избранного':'Добавить модель в избранное');
     el('router-chat').disabled=!row||routerState.busy;el('router-chat').title=routerState.configured?'Новый диалог через OpenRouter · оплачивается по API':'Сначала добавьте API-ключ в VS Code';
   }
   function renderRouterModels(){
     const rows=router.filter(routerState.models,{query:el('router-search').value,provider:el('router-provider').value,category:el('router-category').value,favorites:routerState.favorites});
     const groups=new Map();el('router-model').replaceChildren();const placeholder=node('option',rows.length?'Выберите модель…':'Модели не найдены');placeholder.value='';el('router-model').append(placeholder);
-    for(const row of rows){let group=groups.get(row.provider);if(!group){group=node('optgroup');group.label=row.provider;groups.set(row.provider,group);el('router-model').append(group);}const option=node('option',row.name+' · '+router.cost(row.inputPrice)+' / '+router.cost(row.outputPrice));option.value=row.id;group.append(option);}
+    for(const row of rows){let group=groups.get(row.provider);if(!group){group=node('optgroup');group.label=row.provider;groups.set(row.provider,group);el('router-model').append(group);}const option=node('option',`${row.name} · вход ${router.cost(row.inputPrice)} · выход ${router.cost(row.outputPrice)}`);option.value=row.id;group.append(option);}
     el('router-model').value=routerState.selectedId;el('router-count').textContent='· '+rows.length;renderRouterChoice();
   }
   function renderRouter(s){
@@ -64,9 +65,24 @@
     el('router-status').textContent=status;el('router-status').hidden=!status;
     renderRouterModels();
   }
-  for(const speed of [.85,1,1.1,1.15,1.25,1.35,1.5,1.75,2]){
-    const button=node('button',decimal(speed)+'×');button.dataset.speed=String(speed);button.onclick=()=>send({type:'speed',value:speed});el('presets').append(button);
+  let visiblePresets='';
+  function renderPresets(values,activeSpeed){
+    const speeds=speech.speedPresets(values),signature=speeds.join(',');
+    if(signature!==visiblePresets){
+      visiblePresets=signature;
+      el('presets').replaceChildren(...speeds.map(speed=>{
+        const button=node('button',decimal(speed)+'×');
+        button.dataset.speed=String(speed);button.onclick=()=>send({type:'speed',value:speed});return button;
+      }));
+    }
+    for(const button of el('presets').children){
+      const selected=Number(button.dataset.speed)===activeSpeed;
+      button.classList.toggle('selected',selected);button.setAttribute('aria-pressed',String(selected));
+    }
   }
+  el('speed-settings').onclick=()=>send({type:'speedSettings'});
+  el('keyboard-settings').onclick=()=>send({type:'keyboardSettings'});
+  el('check-update').onclick=()=>send({type:'checkUpdate'});
   el('read').onclick=()=>send({type:'read'});el('stop').onclick=()=>send({type:'stop'});el('select').onclick=()=>send({type:'select'});
   el('speed').addEventListener('input',()=>{el('speedvalue').textContent=decimal(el('speed').value)+'×';});
   el('speed').addEventListener('change',()=>send({type:'speed',value:Number(el('speed').value)}));
@@ -99,6 +115,8 @@
     el('voice-setup').textContent=engine==='mimvox'?'Скачать MimVox':'Установить Silero';
     el('voice-setup').disabled=s.installing===true;
     el('voice-refresh').hidden=engine!=='mimvox';
+    el('mimvox-status').hidden=engine!=='mimvox'||!s.mimvoxStatus;
+    el('mimvox-status').textContent=s.mimvoxStatus||'';
     el('voice-sample').disabled=needsSetup||!s.readEnabled||s.phase!=='idle';
     el('read').disabled=needsSetup||!s.readEnabled;
   }
@@ -144,7 +162,7 @@
   el('microphone').onclick=()=>send({type:'dictationToggle'});
   el('insert').onclick=()=>{el('insert').disabled=true;el('insert-status').textContent='Вставляю…';send({type:'dictationInsert',text:el('transcript').value});};
   el('transcript').oninput=()=>{el('insert').disabled=!el('transcript').value.trim()||['preparing','recording','transcribing'].includes(dictationPhase);el('insert-status').textContent='Без отправки сообщения';};
-  const action=(name,id)=>send({type:'accountAction',action:name,...(id?{accountId:id}:{}),...(['switch','available'].includes(name)?{expectedActiveId:accounts?.activeId}:{})});
+  const action=(name,id,activeId=accounts?.activeId)=>send({type:'accountAction',action:name,...(id?{accountId:id}:{}),...(['switch','available','purge'].includes(name)?{expectedActiveId:activeId}:{})});
   el('accounts-refresh').onclick=()=>action('refresh');el('accounts-available').onclick=()=>action('available');
   el('accounts-add').onclick=()=>action('add');el('login-cancel').onclick=()=>action('cancel_add');
   el('login-browser').onclick=()=>action('open_login_browser');
@@ -153,11 +171,12 @@
   }
   el('other-api').onclick=()=>send({type:'openApiSettings'});
   el('show-removed').onchange=()=>renderAccounts();
-  let accountProgress='';
-  function renderAccounts(){
+  let accountProgress='',pendingAccountAction='';
+  function renderAccounts(rebuild=true){
     if(speechState.accountHelper===false)return;
     const now=Date.now()/1000,canSwitch=!!accounts?.activeId&&accounts.nativeReady&&!accounts.busy;
     el('accounts-refresh').disabled=busy;el('accounts-available').disabled=busy||!canSwitch;
+    el('accounts-refresh').classList.toggle('loading',busy&&pendingAccountAction==='refresh');
     el('codex-brand').classList.toggle('active',!!accounts?.activeId&&accounts.nativeReady===true);
     const login=accounts?.connection,loginActive=['starting','waiting'].includes(login?.status);
     el('accounts-add').disabled=busy||loginActive;el('login-cancel').disabled=busy;el('login-cancel').hidden=!loginActive;el('account-login').hidden=!login||['idle','cancelled'].includes(login.status);
@@ -171,11 +190,17 @@
     el('connection').textContent=!accounts?'Нет данных':!accounts.nativeReady?'Ожидает Codex':accounts.busy?'Агент работает':'Подключено';
     el('accounts-status').textContent=busy?(accountProgress||'Подождите, обновляю подключение…'):accountMessage||(!accounts?'Подключаюсь к помощнику ПК…':!accounts.nativeReady?'Codex ещё не подтвердил текущий вход. Переключение пока недоступно.':accounts.busy?'Агент работает или ждёт ответа. Переключение доступно после завершения.':'Время — как на вашем ПК. Другие аккаунты: последние известные данные.');
     el('accounts-status').classList.toggle('warning',!busy&&accountError);el('accounts-status').classList.toggle('success',!busy&&!accountError&&!!accountMessage);
+    if(!rebuild){
+      for(const button of el('accounts-list').querySelectorAll('[data-account-action]')){
+        button.disabled=busy||(['switch','purge'].includes(button.dataset.accountAction)&&!canSwitch);
+      }
+      return;
+    }
     el('accounts-list').replaceChildren();
     for(const row of accounts?.accounts||[]){
       if(row.removed&&!el('show-removed').checked)continue;
       const card=node('article',undefined,'account-card'+(row.active?' active':'')),heading=node('div',undefined,'account-title');
-      heading.append(node('strong',row.name),node('span',row.active?'Подключён':row.removed?'Убран':'','active-label'));card.append(heading,node('p',row.email,'account-email'));
+      heading.append(node('strong',row.name,row.active?'active-account-name':undefined),node('span',row.active?'Подключён':row.removed?'Убран':'','active-label'));card.append(heading,node('p',row.email,'account-email'));
       for(const [key,label]of model.keys){
         const window=row.windows?.[key],state=row.active&&!accounts.nativeReady?'unknown':model.quotaLevel(window,now);
         const quota=node('div',undefined,'quota '+state),line=node('div',undefined,'quota-line');
@@ -190,8 +215,16 @@
         card.append(quota);
       }
       card.append(node('p',(row.active?'Проверено: ':'Последние данные: ')+(row.observedAt?date(row.observedAt):'ещё не проверено'),'small muted'));
-      if(!row.active){const controls=node('div',undefined,'account-actions'),choose=node('button',row.removed?'Вернуть в список':'Переключиться');choose.disabled=busy||(!row.removed&&!canSwitch);choose.onclick=()=>action(row.removed?'restore':'switch',row.id);controls.append(choose);
-        if(!row.removed){const remove=node('button','Убрать','quiet');remove.disabled=busy;remove.onclick=()=>action('remove',row.id);controls.append(remove);}card.append(controls);
+      if(!row.active){
+        const controls=node('div',undefined,'account-actions'),expected=accounts.activeId;
+        const buttons=row.removed?[['restore','Вернуть в список'],['purge','Удалить окончательно']]:[['switch','Переключиться'],['remove','Убрать']];
+        for(const [name,label] of buttons){
+          const button=node('button',label,name==='purge'?'quiet destructive':name==='remove'?'quiet':undefined);
+          button.dataset.accountAction=name;
+          button.disabled=busy||(['switch','purge'].includes(name)&&!canSwitch);
+          button.onclick=()=>action(name,row.id,expected);controls.append(button);
+        }
+        card.append(controls);
       }el('accounts-list').append(card);
     }
     if(accounts&&!accounts.accounts?.some(row=>!row.removed))el('accounts-list').append(node('p','Аккаунты не найдены. Добавьте папку аккаунта и нажмите «Обновить».','small muted'));
@@ -202,6 +235,8 @@
     el('microphone').classList.toggle('recording',recording);el('microphone').classList.toggle('processing',processing);
     const hint=recording?'Остановить запись':processing?'Отменить распознавание':'Начать запись';el('microphone').setAttribute('aria-label',hint);el('microphone').title=hint;
     el('dictation-status').textContent=s.error||({idle:'Нажмите микрофон, чтобы начать запись',preparing:'Подготавливаю диктовку…',recording:'Идёт запись · '+time(s.seconds)+' · нажмите для остановки',transcribing:dictationEngine==='groq'?'Groq распознаёт запись…':'Whisper расшифровывает запись…',ready:portable?'Текст готов. Проверьте и скопируйте.':'Текст готов. Проверьте и вставьте в текущий чат.',empty:'Речь не распознана. Попробуйте ещё раз.',error:'Распознавание не выполнено.'}[s.phase]||'');
+    el('dictation-status').classList.toggle('warning',s.phase==='error');
+    if(s.phase==='error'&&dictationEngine==='groq'&&!speechState.groqConfigured)el('dictation-options').open=true;
     if(s.phase==='ready'&&(previous!=='ready'||s.text!==lastTranscript)){el('transcript').value=s.text||'';lastTranscript=s.text||'';}
     el('dictation-result').hidden=!el('transcript').value&&!s.text;
     el('insert').disabled=processing||recording||!el('transcript').value.trim();
@@ -211,15 +246,16 @@
   window.addEventListener('message',({data:s})=>{
     if(!s||typeof s!=='object')return;
     if(s.type==='goToAccounts'){el('subscriptions-heading').scrollIntoView();return;}
+    if(s.type==='goToDictationSettings'){el('dictation-options').open=true;el('dictation-setup').focus();return;}
     if(s.type==='openrouter'){renderRouter(s.value||{});return;}
     if(s.type==='dictationState'){renderDictation(s);return;}
     if(s.type==='accounts'){accounts=s.value;renderAccounts();return;}
-    if(s.type==='accountsBusy'){busy=s.busy;accountProgress=s.message||'';if(s.clearFeedback){accountMessage='';accountError=false;}renderAccounts();return;}
-    if(s.type==='accountsError'||s.type==='accountsNotice'){accountMessage=s.message;accountError=s.type==='accountsError';renderAccounts();return;}
+    if(s.type==='accountsBusy'){busy=s.busy;pendingAccountAction=s.action||'';accountProgress=s.message||'';if(s.clearFeedback){accountMessage='';accountError=false;}renderAccounts(false);return;}
+    if(s.type==='accountsError'||s.type==='accountsNotice'){accountMessage=s.message;accountError=s.type==='accountsError';renderAccounts(false);return;}
     if(s.type!=='state')return;
     const official=s.accountHelper===false;
     el('codex-helper').hidden=official;el('codex-official').hidden=!official;
-    el('quota-mono').closest('label').querySelector('.quota-preview').hidden=!official;
+    el('check-update').hidden=s.canUpdate!==true;
     if(official){el('connection').textContent='Вход через Codex';el('connection').classList.remove('agent-working');}
     el('read').disabled=!s.readEnabled;el('read').title=s.readHint||'';
     const loading=s.phase==='preparing'||s.phase==='buffering';
@@ -230,7 +266,7 @@
     el('read-label').textContent=s.phase==='playing'?'⏸ Пауза':s.phase==='paused'?'▶ Продолжить':loading?'Готовлю звук…':'Озвучить ответ';
     duration=s.duration||0;el('source').textContent=s.source||'Выберите завершённый ответ Codex';el('text').textContent=s.text||'Текст появится после выбора ответа.';
     el('speed').value=String(s.speed);el('speedvalue').textContent=decimal(s.speed)+'×';
-    for(const button of el('presets').children)button.classList.toggle('selected',Number(button.dataset.speed)===s.speed);
+    renderPresets(s.presets,s.speed);
     speechState=s;renderSpeech(s);renderDictationSettings(s);applyAppearance(s.appearance||appearance);
     el('stop').disabled=!s.canStop;el('stop').hidden=!s.canStop;el('seek').disabled=!s.canStop||!duration;
     el('position').textContent=time(s.position);el('duration').textContent=time(duration);el('seek').value=String(duration?s.position/duration*100:0);

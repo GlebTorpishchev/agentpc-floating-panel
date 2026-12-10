@@ -14,7 +14,7 @@
     return rows.filter(row=>validId(row?.id)&&!isBatch(row.id)&&!seen.has(row.id)&&seen.add(row.id)&&row.supported_parameters?.includes('tools')&&(!row.architecture?.output_modalities||row.architecture.output_modalities.includes('text'))).map(row=>({
       id:row.id,slug:isSlug(row.canonical_slug)?row.canonical_slug:undefined,name:clean(row.name||row.id),provider:clean(row.id.split('/')[0]),
       context:Number.isSafeInteger(row.context_length)&&row.context_length>0?row.context_length:0,
-      inputPrice:price(row.pricing?.prompt),outputPrice:price(row.pricing?.completion),
+      inputPrice:price(row.pricing?.prompt),outputPrice:price(row.pricing?.completion),cacheReadPrice:price(row.pricing?.input_cache_read),
       variablePrice:Boolean(row.pricing?.overrides?.length),
       reasoning:row.supported_parameters.some(p=>p==='reasoning'||p==='reasoning_effort'),vision:Boolean(row.architecture?.input_modalities?.includes('image')),
     })).sort((a,b)=>a.provider.localeCompare(b.provider)||a.name.localeCompare(b.name)).slice(0,4000);

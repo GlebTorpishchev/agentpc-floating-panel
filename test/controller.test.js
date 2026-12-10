@@ -9,7 +9,7 @@ const policy=require('../src/request-policy');
 
 function harness(savedAppearance,mimvoxConfigured=false){
   let now=100000,timerId=0,audio,picks=0;
-  const timers=new Map(),commands=new Map(),requests=[],children=[];
+  const timers=new Map(),commands=new Map(),requests=[],children=[],commandCalls=[];
   const settings=new Map([['speed',1.15],['voice','ru-RU-SvetlanaNeural'],['sileroVoice','xenia'],['ttsEngine','edge']]);
   function fakeWorker(kind='edge'){const child=new EventEmitter();child.pid=40+children.length;child.stdout=child.stderr={resume(){}};child.kill=()=>{child.killed=true;};child.send=message=>requests.push({...message,at:now,engine:kind});children.push(child);return child;}
   const setTimer=(fn,delay)=>{const id=++timerId;timers.set(id,{fn,at:now+delay});return id;};
@@ -23,8 +23,8 @@ function harness(savedAppearance,mimvoxConfigured=false){
   const vscode={
     ExtensionMode:{Test:3},ConfigurationTarget:{Global:1},ProgressLocation:{Window:1},
     workspace:{getConfiguration:()=>({get:(key,fallback)=>settings.get(key)??fallback,update:async(key,value)=>{settings.set(key,value);}}),onDidChangeConfiguration:()=>({dispose(){}})},
-    window:{state:{focused:true},onDidChangeWindowState:()=>({dispose(){}}),withProgress:(_options,action)=>action(),showQuickPick:async entries=>{picks++;return entries[0];},showInformationMessage:async()=>{},showWarningMessage:async()=>{}},
-    commands:{registerCommand:(name,action)=>{commands.set(name,action);return{dispose(){}};},executeCommand:async(name,...args)=>commands.get(name)?.(...args)},
+    window:{state:{focused:true},onDidChangeWindowState:()=>({dispose(){}}),withProgress:(_options,action)=>action(),showQuickPick:async (entries,options)=>{picks++;return options?.canPickMany?entries.filter(item=>item.value===1.2||item.value===2):entries[0];},showInformationMessage:async()=>{},showWarningMessage:async()=>{}},
+    commands:{registerCommand:(name,action)=>{commands.set(name,action);return{dispose(){}};},executeCommand:async(name,...args)=>{commandCalls.push([name,...args]);return commands.get(name)?.(...args);}},
   };
   const session={id:'neutral-test',file:'neutral.jsonl',cwd:'neutral',answers:[{text:'Neutral first answer',timestamp:'2026-11-13T00:00:00Z'}]};
   const core={...require('../src/core'),discoverSessions:async()=>[session],readSession:async()=>session,chunksOf:text=>[text,text+' second part']};
@@ -50,8 +50,32 @@ function harness(savedAppearance,mimvoxConfigured=false){
   const exports={};
   const nativePlatform={...process,platform:'win32'};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/extension.js'),'utf8'),{require:customRequire,exports,process:nativePlatform,Buffer,setTimeout:setTimer,clearTimeout:clearTimer});
-  return{activate:()=>exports.activate(context),commands,requests,children,advance,state,get audio(){return audio;},get picks(){return picks;},dispose(){for(const item of context.subscriptions)item.dispose();}};
+  return{activate:()=>exports.activate(context),commands,commandCalls,requests,children,advance,state,get audio(){return audio;},get picks(){return picks;},dispose(){for(const item of context.subscriptions)item.dispose();}};
 }
+
+test('preferences open the native keybinding editor and save the same speed buttons for Windows',async()=>{
+  const h=harness();await h.activate();
+  try{
+    await h.commands.get('svetlana.keyboardSettings')();
+    assert.deepEqual(h.commandCalls.find(row=>row[0]==='workbench.action.openGlobalKeybindings'),
+      ['workbench.action.openGlobalKeybindings','@command:svetlana.dictate']);
+    await h.commands.get('svetlana.speedSettings')();
+    assert.deepEqual(h.state.get('speedPresets'),[1.2,2]);
+    assert.deepEqual(h.audio.messages.findLast(row=>row.type==='speedPresets').values,[1.2,2]);
+  }finally{h.dispose();}
+});
+
+test('speed menu cannot open while the chat picker owns Enter',async()=>{
+  const h=harness(),api=await h.activate();
+  try{
+    const pending=h.commands.get('svetlana.read')();
+    assert.equal(api.getState().phase,'choosing');
+    await h.commands.get('svetlana.speed')();
+    await pending;assert.equal(h.picks,1);
+    assert.equal(h.audio.messages.some(row=>row.type==='popup'),false);
+    assert.equal(h.requests.length,1);
+  }finally{h.dispose();}
+});
 
 test('accounts palette follows saved appearance at startup, live changes, and native restart without synthesis',async()=>{
   const themes=require('../media/appearance-model'),h=harness({color:'orange',vivid:true}),api=await h.activate();

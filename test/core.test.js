@@ -6,6 +6,26 @@ const os = require('node:os');
 const path = require('node:path');
 const { speedValue, speechText, prepareSpeech, chunksOf, answersFrom, parseLines, readSession, discoverSessions } = require('../src/core');
 
+test('session picker orders by real user activity, including a resumed old rollout, not assistant completion or file write',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'panel-session-order-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const today=new Date(),date=age=>new Date(today-age*60_000).toISOString();
+  async function record(day,id,events,replyAt){
+    const dir=path.join(root,...day);await fs.mkdir(dir,{recursive:true});
+    const file=path.join(dir,'rollout-'+id+'.jsonl');
+    const rows=[{type:'session_meta',payload:{id,source:'vscode'}},...events,{type:'event_msg',timestamp:date(replyAt),payload:{type:'task_complete',last_agent_message:'Neutral answer'}}];
+    await fs.writeFile(file,rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
+  }
+  await record(['2026','01','01'],'older-rollout',[
+    {type:'response_item',timestamp:date(3),payload:{type:'message',role:'user',content:[{type:'input_text',text:'My current message'}]}},
+  ],2);
+  await record(['2026','01','02'],'finished-latest',[
+    {type:'event_msg',timestamp:date(12),payload:{type:'user_message',message:'Earlier prompt'}},
+    {type:'response_item',timestamp:date(1),payload:{type:'message',role:'user',content:[{type:'input_text',text:'<environment_context>not a user message</environment_context>'}]}},
+  ],0);
+  assert.deepEqual((await discoverSessions(root,today)).map(s=>s.id),['older-rollout','finished-latest']);
+});
+
 test('speed: default, rounding and limits', () => {
   assert.equal(speedValue(undefined), 1.15);
   assert.equal(speedValue(1), 1);

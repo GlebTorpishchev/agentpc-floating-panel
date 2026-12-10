@@ -1,6 +1,8 @@
 name: Release checks
 on:
   push:
+    branches: ['**']
+    tags: ['v*.*.*']
   pull_request:
 
 permissions:
@@ -8,6 +10,7 @@ permissions:
 
 jobs:
   release-check:
+    if: github.ref_type != 'tag'
     strategy:
       fail-fast: false
       matrix:
@@ -27,3 +30,65 @@ jobs:
       - if: runner.os == 'Windows'
         run: node scripts/build-native.cjs
       - run: python scripts/package.py panel.vsix
+
+  build-vsix:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Check tagged standalone source
+        run: |
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release only audited commits from main' }
+          python scripts/verify-release.py --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Release verification failed' }
+          $manifest = Get-Content -Raw package.json | ConvertFrom-Json
+          if ($env:GITHUB_REF_NAME -ne "v$($manifest.version)" -or $manifest.publisher -ne 'agentpc-tools') { throw 'Unexpected release identity' }
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - name: Package portable and Windows editions
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          New-Item -ItemType Directory -Path artifacts | Out-Null
+          python scripts/package.py "artifacts/floating-panel-${version}-portable.vsix"
+          if ($LASTEXITCODE -ne 0) { throw 'Portable packaging failed' }
+          node scripts/build-native.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
+          python scripts/package.py "artifacts/floating-panel-${version}-windows-x64.vsix"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: standalone-vsix
+          path: artifacts/*.vsix
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-vsix:
+    needs: build-vsix
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: standalone-vsix
+      - name: Publish the existing tag with both packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          portable="floating-panel-$version-portable.vsix"
+          windows="floating-panel-$version-windows-x64.vsix"
+          test -s "$portable" && test -s "$windows"
+          sha256sum "$windows" "$portable" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" "$windows" "$portable" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Плавающая панель $version" --generate-notes

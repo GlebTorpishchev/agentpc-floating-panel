@@ -9,17 +9,19 @@ const {WindowsAudio}=require('./audio');
 const {PortableAudio}=require('./portable-audio');
 const {privatePcHelper}=require('./edition');
 const {providerController}=require('./provider-controller');
+const {panelUpdates}=require('./panel-update');
 const {voiceTools}=require('./voice-tools');
 const {voiceRuntime}=require('./runtime');
 const {speedValue,speechText,prepareSpeech,chunksOf,discoverSessions,readSession}=require('./core');
 const {Cooldown,AudioCache,RequestPacer}=require('./request-policy');
 const {accountController}=require('./account-controller');
 const {openRouterController}=require('./openrouter-controller');
-const {dictationController}=require('./dictation-controller');
+const {dictationController,groqMissing}=require('./dictation-controller');
 const {engines,engineValue,voiceValue}=require('./voices');
 const {createSileroWorker,sileroConfigured}=require('./silero-worker');
-const {createMimvoxWorker,mimvoxConfigured}=require('./mimvox-worker');
+const {createMimvoxWorker,mimvoxConfigured,checkMimvox}=require('./mimvox-worker');
 const appearanceModel=require('../media/appearance-model');
+const speechModel=require('../media/speech-model');
 
 async function activate(context){
   const config=()=>vscode.workspace.getConfiguration('svetlana');
@@ -30,13 +32,14 @@ async function activate(context){
   }
   const testing=context.extensionMode===vscode.ExtensionMode.Test;
   const root=testing&&process.env.SVETLANA_TEST_SESSIONS?path.resolve(process.env.SVETLANA_TEST_SESSIONS):path.join(os.homedir(),'.codex','sessions');
-  const native=process.platform==='win32';
+  const native=process.platform==='win32'&&process.arch==='x64';
   const audio=native?new WindowsAudio(context.extensionPath):new PortableAudio(post,()=>({
     ffmpegPath:config().get('ffmpegPath',''),linuxAudio:config().get('linuxAudio','pulse'),macInput:config().get('macInput',0),
   }));
   const accountHelper=native&&privatePcHelper;
   const providers=providerController(vscode);
-  const tools=voiceTools(vscode,context,config,refresh);
+  const tools=voiceTools(vscode,context,config,refresh,accountHelper&&!testing);
+  const checkUpdate=privatePcHelper?undefined:panelUpdates(vscode,context);
   const accounts=accountController(context.extensionPath,audio,post);
   const openrouter=openRouterController(context,vscode,audio,post);
   let dictationEngine=config().get('dictationEngine','whisper')==='groq'?'groq':'whisper',groqConfigured=false;
@@ -46,7 +49,7 @@ async function activate(context){
   });
   context.subscriptions.push(dictation,vscode.commands.registerCommand('svetlana.dictate',async()=>{
     if(!native)await showPanel();
-    audio.send({type:'dictationToggle'});
+    await toggleDictation();
   }));
   context.subscriptions.push(accounts,vscode.commands.registerCommand('svetlana.accounts',()=>accountHelper?accounts.open():showPanel('accounts')));
   context.subscriptions.push(openrouter,vscode.commands.registerCommand('svetlana.openrouter',()=>openrouter.message({type:'openrouterAction',action:'pick'})));
@@ -61,6 +64,8 @@ async function activate(context){
   let engine=engineValue(config().get('ttsEngine','edge'));
   let phase='idle',speed=speedValue(config().get('speed',1.15)),voice=configuredVoice(engine),run=0,operation=0,lastCommand='';
   let appearance=appearanceModel.normalize(context.globalState.get('appearance'));
+  let presets=speechModel.speedPresets(context.globalState.get('speedPresets'));
+  let mimvoxStatus='';
   let parts=[],buffers=new Map(),requested=new Set(),index=-1,started=false;
   let text='',source='',position=0,duration=0,lastError='',lastWorkerMemory=0,toolbarAttached=false,ownerPid=0,muted=false,ttsCode='';
   let rateError=false;
@@ -73,7 +78,7 @@ async function activate(context){
   const readHint=()=>remaining()>0?`Microsoft ограничил запросы. Подождите ${remaining()} с.`:phase==='choosing'?'Выберите диалог для чтения.':'';
   const ui=()=>({type:'ui',phase,speed,canStop:canStop(),readEnabled:readEnabled(),readHint:readHint()});
   function state(){return {type:'state',phase,speed,engine,voice,mimvoxConfigured:localMimvox,sileroConfigured:localSilero,
-    accountHelper,native,dictationEngine,groqConfigured,whisperInstalled:dictation.whisperInstalled(),installing:tools.installing(),appearance,text,source,index,total:parts.length,position,duration,error:lastError,canStop:canStop(),readEnabled:readEnabled(),readHint:readHint()};}
+    accountHelper,native,canUpdate:!!checkUpdate,mimvoxStatus,presets,dictationEngine,groqConfigured,whisperInstalled:dictation.whisperInstalled(),installing:tools.installing(),appearance,text,source,index,total:parts.length,position,duration,error:lastError,canStop:canStop(),readEnabled:readEnabled(),readHint:readHint()};}
   function post(message){if(panel)void panel.webview.postMessage(message);}
   function refresh(){
     void vscode.commands.executeCommand('setContext','svetlana.busy',canStop());
@@ -127,6 +132,31 @@ async function activate(context){
     localMimvox=mimvoxConfigured();
     groqConfigured=Boolean(await tools.secret());
     post(state());
+  }
+  async function checkVoiceConnection(){
+    mimvoxStatus='Проверяю локальный API…';post(state());
+    const status=await checkMimvox().catch(()=>'auth');
+    mimvoxStatus=({
+      ready:'Локальный API MimVox отвечает.',
+      setup:'Не найден локальный токен MimVox.',
+      offline:'Локальный API не отвечает. Запустите сервер MimVox.',
+      auth:'MimVox не принял локальный токен.',
+    })[status];
+    await refreshVoiceTools();
+  }
+  async function toggleDictation(){
+    if(dictationEngine==='groq'&&!dictation.busy()&&!await tools.secret().catch(()=>undefined)){
+      groqConfigured=false;post(state());
+      dictation.message({type:'dictationState',phase:'error',error:groqMissing});
+      if(!panel?.visible){
+        const setup='Настроить Groq';
+        if(await vscode.window.showWarningMessage(groqMissing,setup)===setup){
+          await showPanel();post({type:'goToDictationSettings'});
+        }
+      }
+      return;
+    }
+    audio.send({type:'dictationToggle'});
   }
   async function setDictationEngine(value){
     if(!['whisper','groq'].includes(value)||dictation.busy())return;
@@ -182,7 +212,7 @@ async function activate(context){
       void context.globalState.update('toolbarPosition',toolbarPosition);return;
     }
     if(message.type==='toolbarAttached'){toolbarAttached=true;ownerPid=message.ownerPid;if(accountHelper)accounts.attachToolbar();return;}
-    if(message.type==='ready'){syncNativeAppearance();audio.send({type:'dictationMode',groq:dictationEngine==='groq'});openrouter.snapshot();attachToolbar();refresh();return;}
+    if(message.type==='ready'){syncNativeAppearance();audio.send({type:'speedPresets',values:presets});audio.send({type:'dictationMode',groq:dictationEngine==='groq'});openrouter.snapshot();attachToolbar();refresh();return;}
     if(message.type==='button'){
       if(message.command==='read'){
         if(phase==='playing'||phase==='paused')audio.send({type:'pause'});
@@ -208,6 +238,22 @@ async function activate(context){
     if(message.type==='error')fail('Не удалось воспроизвести звук. Повторите попытку.');
   }
   audio.on('message',handleAudioMessage);
+  async function handleWebAccount(message){
+    if(message.action==='purge'){
+      const {accountId,expectedActiveId}=message;
+      const row=accounts.removedAccount(accountId,expectedActiveId);
+      if(!row){void vscode.window.showWarningMessage('Список изменился. Откройте убранные аккаунты заново.');return;}
+      const answer=await vscode.window.showWarningMessage(`Удалить сохранённый профиль «${row.name}» (${row.email}) окончательно?`,
+        {modal:true,detail:'Удалятся его сохранённая копия входа и локальные показания. Аккаунт OpenAI и подписка останутся.'},'Удалить окончательно');
+      if(answer==='Удалить окончательно')await accounts.message({type:'accountAction',action:'purge',accountId,expectedActiveId});
+      return;
+    }
+    if(message.action==='remove'){
+      const answer=await vscode.window.showWarningMessage('Убрать аккаунт из переключателя? Файл авторизации останется на ПК.',{modal:true},'Убрать');
+      if(answer!=='Убрать')return;
+    }
+    await accounts.message(message);
+  }
   function makePanel(){
     if(panel){panel.reveal(vscode.ViewColumn.Beside,false);return;}
     ready=new Promise(resolve=>{resolveReady=resolve;});
@@ -220,7 +266,7 @@ async function activate(context){
       .replaceAll('__NONCE__',nonce).replaceAll('__CSP__',panel.webview.cspSource).replaceAll('__SCRIPT__',resource('player.js')).replaceAll('__MODEL__',resource('account-model.js')).replaceAll('__ROUTER__',resource('openrouter-model.js')).replaceAll('__APPEARANCE__',resource('appearance-model.js')).replaceAll('__SPEECH__',resource('speech-model.js')).replaceAll('__PORTABLE__',resource('portable-playback.js')).replaceAll('__STYLE__',resource('player.css'));
     panel.webview.onDidReceiveMessage(message=>{
       if(!message||typeof message!=='object')return;
-      if(message.type==='ready'){resolveReady?.();post(state());dictation.snapshot();openrouter.snapshot();if(accountHelper)accounts.setPanelVisible(panel.visible);audio.send({type:'dictationInline',visible:panel.visible});}
+      if(message.type==='ready'){resolveReady?.();post(state());dictation.snapshot();openrouter.snapshot();if(accountHelper)accounts.setPanelVisible(panel.visible,true);audio.send({type:'dictationInline',visible:panel.visible});}
       if(message.type==='openrouterAction')void openrouter.message(message);
       if(message.type==='read')void readLatest().catch(showError);
       if(message.type==='select')void selectAnswer().catch(showError);
@@ -228,6 +274,9 @@ async function activate(context){
       if(message.type==='pause'&&canStop())audio.send({type:'pause'});
       if(message.type==='seek'&&Number.isFinite(message.seconds)&&active())audio.send({type:'seek',seconds:Math.min(duration,Math.max(0,message.seconds))});
       if(message.type==='speed'&&typeof message.value==='number')void setSpeed(message.value);
+      if(message.type==='speedSettings')void vscode.commands.executeCommand('svetlana.speedSettings');
+      if(message.type==='keyboardSettings')void vscode.commands.executeCommand('svetlana.keyboardSettings');
+      if(message.type==='checkUpdate'&&checkUpdate)void checkUpdate();
       if(message.type==='voice')void setVoice(message.value);
       if(message.type==='engine')void setEngine(message.value);
       if(message.type==='appearance')setAppearance(message.value);
@@ -235,18 +284,15 @@ async function activate(context){
       if(message.type==='openApiSettings')void providers.openApiSettings().catch(showError);
       if(message.type==='voiceSetup')void setupVoice(message.action).catch(showError);
       if(message.type==='voiceSample')void playSample().catch(showError);
-      if(message.type==='voiceRefresh')void refreshVoiceTools().catch(showError);
+      if(message.type==='voiceRefresh'&&engine==='mimvox')void checkVoiceConnection().catch(showError);
       if(message.type==='dictationEngine')void setDictationEngine(message.value).catch(showError);
       if(!native&&message.type==='portablePlaybackState'&&['state','progress','ended','error'].includes(message.value?.type))handleAudioMessage(message.value);
-      if(message.type==='dictationToggle')audio.send({type:'dictationToggle'});
+      if(message.type==='dictationToggle')void toggleDictation().catch(showError);
       if(message.type==='dictationInsert'&&typeof message.text==='string'&&message.text.length<=50000){
         if(native)audio.send({type:'dictationInsert',text:message.text});
         else void vscode.env.clipboard.writeText(message.text).then(()=>dictation.message({type:'dictationInserted',ok:true})).catch(showError);
       }
-      if(accountHelper&&message.type==='accountAction'){
-        if(message.action==='remove')void vscode.window.showWarningMessage('Убрать аккаунт из переключателя? Файл авторизации останется на ПК.',{modal:true},'Убрать').then(choice=>{if(choice==='Убрать')accounts.message(message);});
-        else accounts.message(message);
-      }
+      if(accountHelper&&message.type==='accountAction')void handleWebAccount(message).catch(showError);
     },undefined,context.subscriptions);
     panel.onDidChangeViewState(event=>{if(accountHelper)accounts.setPanelVisible(event.webviewPanel.visible);audio.send({type:'dictationInline',visible:event.webviewPanel.visible});},undefined,context.subscriptions);
     panel.onDidDispose(()=>{panel=undefined;if(accountHelper)accounts.setPanelVisible(false);audio.send({type:'dictationInline',visible:false});if(!native){if(dictation.busy())dictation.cancel();stop();}resolveReady?.();},undefined,context.subscriptions);
@@ -264,9 +310,9 @@ async function activate(context){
     const sessions=await vscode.window.withProgress({location:vscode.ProgressLocation.Window,title:'Озвучка ответов: поиск ответов…'},()=>discoverSessions(root));
     if(!sessions.length)throw new Error('В журналах Codex за 21 день пока нет завершённых ответов.');
     if(testing)testChoices=sessions.map(session=>session.id);
-    const entries=sessions.map(s=>({label:preview(s.answers[0].text),description:formatDate(s.answers[0].timestamp),detail:`${s.cwd} · диалог …${s.id.slice(-8)}`,session:s}));
+    const entries=sessions.map(s=>({label:preview(s.answers[0].text),description:formatDate(s.lastUserAt||s.answers[0].timestamp),detail:`${s.cwd} · диалог …${s.id.slice(-8)}`,session:s}));
     const picked=await vscode.window.showQuickPick(entries,{
-      title:'Озвучка ответов: выберите диалог для этого чтения',placeHolder:'Сначала свежие ответы, ниже старые. Выбор нужен при каждом новом чтении.',matchOnDetail:true,
+      title:'Озвучка ответов: выберите диалог для этого чтения',placeHolder:'Сначала диалоги, в которые вы писали недавно.',matchOnDetail:true,
     });
     if(!picked)return null;return readSession(root,picked.session.file);
   }
@@ -301,6 +347,8 @@ async function activate(context){
         ttsCode=`${message.code}:${message.reason}:${message.runtime}`;
         if(message.reason==='HTTP_429'){limited(message.retryAfterMs);fail(readHint(),true);}
         else if(message.reason==='LOCAL_TTS_TIMEOUT')fail('MimVox не успел подготовить звук. Можно повторить с более коротким текстом.');
+        else if(message.reason==='LOCAL_TTS_OFFLINE')fail('Локальный API MimVox выключен. Запустите сервер и повторите. Другой движок не использовался.');
+        else if(message.reason==='LOCAL_TTS_AUTH')fail('MimVox не принял локальный токен. Проверьте подключение в настройках голоса.');
         else fail(({silero:'Silero не создала звук. Проверьте установку локальной модели. Текст не отправлен в облако.',mimvox:'Запустите локальный API MimVox и проверьте, что голос AgentPC доступен. Текст не передан другому движку.',edge:'Сервис голоса сейчас недоступен или нет интернета. Повторите позже.'})[engine]);return;
       }
       if(message.type!=='audio'||!Number.isInteger(message.id)||!requested.has(message.id))return;
@@ -332,10 +380,30 @@ async function activate(context){
   command('svetlana.read',readLatest);command('svetlana.select',selectAnswer);
   command('svetlana.stop',()=>{operation++;stop();});
   command('svetlana.speed',async()=>{
+    if(phase==='choosing')return;
     if(native){audio.send({type:'popup',speed});return;}
-    const choice=await vscode.window.showQuickPick([.85,1,1.15,1.25,1.5,1.75,2].map(value=>({label:value.toLocaleString('ru-RU')+'×',value})),{title:'Скорость озвучки'});
+    const choice=await vscode.window.showQuickPick(presets.map(value=>({label:value.toLocaleString('ru-RU')+'×',value})),{title:'Скорость озвучки'});
     if(choice)await setSpeed(choice.value);
   });
+  command('svetlana.speedSettings',async()=>{
+    const selected=await vscode.window.showQuickPick(speechModel.speedOptions.map(value=>({
+      value,label:value.toLocaleString('ru-RU')+'×',picked:presets.includes(value),
+    })),{canPickMany:true,title:'Скорости на кнопках',placeHolder:'Отметьте нужные значения и нажмите Enter. Esc — отменить.'});
+    if(!selected)return;
+    if(!selected.length){void vscode.window.showInformationMessage('Оставьте хотя бы одну скорость. Настройки не изменены.');return;}
+    presets=speechModel.speedPresets(selected.map(item=>item.value));
+    await context.globalState.update('speedPresets',presets);
+    if(native)audio.send({type:'speedPresets',values:presets});
+    post(state());
+  });
+  command('svetlana.keyboardSettings',async()=>{
+    const entries=[['dictate','Диктовка'],['read','Озвучить ответ'],['stop','Остановить озвучку'],
+      ['accounts','Аккаунты и лимиты'],['open','Центр управления']];
+    const choice=await vscode.window.showQuickPick(entries.map(([name,label])=>({name,label})),{title:'Для какой функции задать сочетание клавиш?'});
+    if(choice)await vscode.commands.executeCommand('workbench.action.openGlobalKeybindings','@command:svetlana.'+choice.name);
+  });
+  if(checkUpdate)command('svetlana.checkUpdate',checkUpdate);
+  void vscode.commands.executeCommand('setContext','svetlana.publicEdition',!!checkUpdate);
   command('svetlana.open',showPanel);
   if(!native){
     const shortcut=vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right,20);
@@ -353,7 +421,7 @@ async function activate(context){
     }
   }));
   context.subscriptions.push({dispose:()=>{operation++;clearTimeout(cooldownTimer);stop();audio.dispose();panel?.dispose();}});
-  attachToolbar();tickCooldown();
+  attachToolbar();tickCooldown();void refreshVoiceTools().catch(()=>{});
   const api={
     getState:()=>({panelOpen:Boolean(panel),playing:phase==='playing',phase,speed,voice,workerPid:worker?.pid,nativePid:audio.pid,lastWorkerMemory,lastCommand,toolbarAttached,ownerPid,index,total:parts.length,buffered:buffers.size,error:lastError,ttsCode,focused:vscode.window.state.focused,popupVisible,popupChangedAt,popupCloseReason,speedChangedAt,cooldownSeconds:cooldown.remaining(),readEnabled:readEnabled(),cacheBytes:cache.bytes,source}),
     showControls:owner=>audio.send({type:'toolbar',speed,owner,...toolbarPosition,parentPid:Number(process.env.VSCODE_PID)||0}),
