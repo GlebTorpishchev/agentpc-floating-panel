@@ -2,7 +2,7 @@
   "name": "svetlana-reader",
   "displayName": "Плавающая панель VS Code",
   "description": "Озвучка ответов, диктовка и подключения к ИИ в Центре управления VS Code.",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "publisher": "agentpc-tools",
   "engines": {
     "vscode": "^1.146.0"

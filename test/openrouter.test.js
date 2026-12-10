@@ -79,6 +79,21 @@ test('catalog is cached, favorites persist, and forged model ids cannot become a
   await h.act('favorite',{modelId:'beta/free'});assert.deepEqual(h.state.get('openrouterFavorites'),['beta/free']);
   await h.act('favorite',{modelId:'beta/free'});assert.deepEqual(h.state.get('openrouterFavorites'),[]);h.controller.dispose();
 });
+test('favorite writes keep rapid toggles in order without disturbing the catalog, selection, or status',async()=>{
+  const h=harness();
+  await h.act('catalog');await h.act('select',{modelId:'alpha/code'});
+  const initial=h.sent.at(-1),start=h.sent.length;
+  const toggle=()=>h.act('favorite',{modelId:'alpha/code'});
+  await Promise.all([toggle(),toggle(),toggle()]);
+  assert.deepEqual(h.sent.slice(start),[['alpha/code'],[],['alpha/code']].map(favorites=>({type:'openrouterFavorites',favorites,error:undefined})));
+  assert.deepEqual(h.state.get('openrouterFavorites'),['alpha/code']);
+  h.controller.snapshot();
+  assert.equal(h.sent.at(-1).value.selectedId,initial.value.selectedId);
+  assert.equal(h.sent.at(-1).value.notice,initial.value.notice);
+  assert.equal(h.sent.at(-1).value.models,initial.value.models);
+  assert.equal(h.calls.length,0);assert.equal(h.loads,1);
+  h.controller.dispose();
+});
 test('API key uses a masked VS Code input and native secret storage, never state or native/webview messages',async()=>{
   const fixtureKey=['sk','or','v1','a'.repeat(40)].join('-');const h=harness({key:fixtureKey});await h.act('key');
   assert.equal(h.inputs[0].password,true);assert.equal(h.inputs[0].validateInput('bad'),'Ожидается API-ключ OpenRouter (sk-or-…).');

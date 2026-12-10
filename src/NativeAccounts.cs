@@ -152,16 +152,22 @@ internal static partial class NativePlayer {
             e.Graphics.Clear(background);
             using(var pen=new Pen(Enabled&&Focused?AccountAccent:Color.FromArgb(76,76,82)))
                 e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);
-            const TextFormatFlags format=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPadding;
-            if(Glyph==null)TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,ink,format|TextFormatFlags.HorizontalCenter);
+            const TextFormatFlags format=TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding;
+            if(Glyph==null)TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,ink,format|TextFormatFlags.HorizontalCenter|TextFormatFlags.EndEllipsis);
             else {
-                int textWidth=Math.Min(Width-Glyph.Width-15,TextRenderer.MeasureText(e.Graphics,Text,Font,Size.Empty,format).Width);
-                int start=(Width-textWidth-Glyph.Width-5)/2;
-                int glyphX=TrailingGlyph?start+textWidth+5:start,textX=TrailingGlyph?start:start+Glyph.Width+5;
+                const int gap=5,padding=6;
+                int labelWidth=TextRenderer.MeasureText(e.Graphics,Text,Font,new Size(int.MaxValue,Height),format).Width;
+                int textWidth=Math.Min(labelWidth,Math.Max(0,Width-Glyph.Width-gap-2*padding));
+                int textGap=textWidth>0?gap:0;
+                int start=(Width-textWidth-Glyph.Width-textGap)/2;
+                int glyphX=TrailingGlyph?start+textWidth+textGap:start,textX=TrailingGlyph?start:start+Glyph.Width+textGap;
                 int glyphY=(Height-Glyph.Height)/2;
                 if(Enabled)e.Graphics.DrawImageUnscaled(Glyph,glyphX,glyphY);
                 else ControlPaint.DrawImageDisabled(e.Graphics,Glyph,glyphX,glyphY,background);
-                TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textX,0,textWidth,Height),ink,format);
+                if(textWidth>0) {
+                    var labelFormat=textWidth<labelWidth?format|TextFormatFlags.EndEllipsis:format;
+                    TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(textX,0,textWidth,Height),ink,labelFormat);
+                }
             }
             if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-4,-4),ink,background);
         }

@@ -86,9 +86,12 @@ details[open]>summary::after{transform:translateY(-25%) rotate(225deg);color:var
 #router-details{font-size:11px;min-height:28px;padding:4px 8px;color:var(--accent-text,var(--accent))}
 #router-favorite{display:grid;place-items:center;width:34px;height:34px;padding:0}
 #router-favorite svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;fill:none}
-#router-favorite[aria-pressed=true]{color:var(--accent);border-color:var(--accent)}
+#router-favorite:hover:not(:disabled){border-color:var(--line)}
+#router-favorite:focus-visible{outline-color:var(--vscode-foreground,#eee)}
+#router-favorite[aria-pressed=true]{color:var(--accent)}
 #router-favorite[aria-pressed=true] svg{fill:currentColor}
 .router-specs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;margin:9px 0}
+.router-capabilities{grid-column:1/-1}
 .router-specs dt{font-size:10px;color:var(--muted)}
 .router-specs dd{margin:3px 0 0;overflow-wrap:anywhere}
 .active-account-name::before{content:"";display:inline-block;width:6px;height:6px;margin-inline-end:7px;border-radius:50%;vertical-align:.12em;background:var(--accent)}
@@ -97,7 +100,7 @@ details[open]>summary::after{transform:translateY(-25%) rotate(225deg);color:var
 .speed-actions .presets{margin:0;flex:1 1 270px}
 #speed-settings,.footer-actions button{min-height:26px;padding:4px 8px}
 #speed-settings{margin-inline-start:auto}
-.footer-actions{justify-content:flex-end;margin-top:9px}
+.footer-actions{display:grid;justify-content:end;margin-top:9px}
 .engine-meta #mimvox-status{margin:8px 0 0}
 @media(prefers-reduced-motion:reduce){
   .select-field::after,summary::after{transition:none}

@@ -22,8 +22,15 @@
   el('router-favorite').onclick=()=>routerAction('favorite',routerState.selectedId);
   el('router-model').onchange=()=>{routerState.selectedId=el('router-model').value;routerAction('select',routerState.selectedId);renderRouterChoice();};
   for(const id of ['router-search','router-provider','router-category'])el(id).addEventListener(id==='router-search'?'input':'change',renderRouterModels);
+  const selectedRouterModel=()=>routerState.models.find(row=>row.id===routerState.selectedId);
+  function renderRouterFavorite(row){
+    const star=el('router-favorite'),favorite=Boolean(row&&routerState.favorites.includes(row.id));
+    star.disabled=!row||routerState.busy;
+    star.setAttribute('aria-pressed',String(favorite));
+    star.setAttribute('aria-label',favorite?'Убрать модель из избранного':'Добавить модель в избранное');
+  }
   function renderRouterChoice(){
-    const row=routerState.models.find(row=>row.id===routerState.selectedId),favorite=routerState.favorites.includes(routerState.selectedId);
+    const row=selectedRouterModel();
     el('router-model-info').textContent=row?row.id:'Выберите модель в каталоге.';
     const specs=el('router-specs');
     specs.replaceChildren();
@@ -31,27 +38,39 @@
     el('router-details').hidden=!router.modelUrl(row);
     el('router-details').disabled=Boolean(routerState.busy);
     if(row){
+      const hasCache=row.cacheReadPrice!=null;
       const features=[row.reasoning?'Рассуждения':null,row.vision?'Изображения':null,'Инструменты'].filter(Boolean).join(' · ');
-      for(const [label,value] of [
+      for(const [label,value,className] of [
         ['Вход / 1 млн токенов',router.cost(row.inputPrice)],
         ['Выход / 1 млн токенов',router.cost(row.outputPrice)],
+        ...(hasCache?[['Чтение кэша / 1 млн токенов',router.cost(row.cacheReadPrice)]]:[]),
         ['Контекст',router.tokens(row.context)],
-        ['Возможности',features],
-        ...(row.cacheReadPrice!=null?[['Чтение кэша / 1 млн токенов',router.cost(row.cacheReadPrice)]]:[]),
+        ['Возможности модели',features,hasCache?'router-capabilities':''],
         ...(row.variablePrice?[['Тариф','Зависит от поставщика или времени']]:[]),
       ]){
-        const field=node('div');field.append(node('dt',label),node('dd',value));specs.append(field);
+        const field=node('div',undefined,className);field.append(node('dt',label),node('dd',value));specs.append(field);
       }
     }
-    el('router-favorite').disabled=!row||routerState.busy;el('router-favorite').setAttribute('aria-pressed',String(favorite));
-    el('router-favorite').setAttribute('aria-label',favorite?'Убрать модель из избранного':'Добавить модель в избранное');
+    renderRouterFavorite(row);
     el('router-chat').disabled=!row||routerState.busy;el('router-chat').title=routerState.configured?'Новый диалог через OpenRouter · оплачивается по API':'Сначала добавьте API-ключ в VS Code';
   }
-  function renderRouterModels(){
+  function renderRouterOptions(){
     const rows=router.filter(routerState.models,{query:el('router-search').value,provider:el('router-provider').value,category:el('router-category').value,favorites:routerState.favorites});
     const groups=new Map();el('router-model').replaceChildren();const placeholder=node('option',rows.length?'Выберите модель…':'Модели не найдены');placeholder.value='';el('router-model').append(placeholder);
     for(const row of rows){let group=groups.get(row.provider);if(!group){group=node('optgroup');group.label=row.provider;groups.set(row.provider,group);el('router-model').append(group);}const option=node('option',`${row.name} · вход ${router.cost(row.inputPrice)} · выход ${router.cost(row.outputPrice)}`);option.value=row.id;group.append(option);}
-    el('router-model').value=routerState.selectedId;el('router-count').textContent='· '+rows.length;renderRouterChoice();
+    el('router-model').value=rows.some(row=>row.id===routerState.selectedId)?routerState.selectedId:'';
+    el('router-count').textContent='· '+rows.length;
+  }
+  function renderRouterModels(){
+    renderRouterOptions();
+    renderRouterChoice();
+  }
+  function renderRouterStatus(saveError){
+    const {error,notice,busy,configured}=routerState;
+    const status=saveError||error||notice||(busy?'Подождите…':configured?'':'Ключ вводится в защищённом поле VS Code.');
+    const label=el('router-status');
+    if(label.textContent!==status)label.textContent=status;
+    label.hidden=!status;
   }
   function renderRouter(s){
     routerState={...s,models:s.models||[],favorites:s.favorites||[],configuredIds:s.configuredIds||[]};
@@ -61,8 +80,7 @@
     for(const id of ['router-key','router-catalog','router-model'])el(id).disabled=Boolean(s.busy);
     el('router-catalog').classList.toggle('loading',s.pending==='catalog');
     el('router-catalog').setAttribute('aria-busy',String(s.pending==='catalog'));
-    const status=s.error||s.notice||(s.busy?'Подождите…':s.configured?'':'Ключ вводится в защищённом поле VS Code.');
-    el('router-status').textContent=status;el('router-status').hidden=!status;
+    renderRouterStatus();
     renderRouterModels();
   }
   let visiblePresets='';
@@ -248,6 +266,13 @@
     if(s.type==='goToAccounts'){el('subscriptions-heading').scrollIntoView();return;}
     if(s.type==='goToDictationSettings'){el('dictation-options').open=true;el('dictation-setup').focus();return;}
     if(s.type==='openrouter'){renderRouter(s.value||{});return;}
+    if(s.type==='openrouterFavorites'){
+      routerState.favorites=s.favorites;
+      if(el('router-category').value==='favorites')renderRouterOptions();
+      renderRouterFavorite(selectedRouterModel());
+      renderRouterStatus(s.error);
+      return;
+    }
     if(s.type==='dictationState'){renderDictation(s);return;}
     if(s.type==='accounts'){accounts=s.value;renderAccounts();return;}
     if(s.type==='accountsBusy'){busy=s.busy;pendingAccountAction=s.action||'';accountProgress=s.message||'';if(s.clearFeedback){accountMessage='';accountError=false;}renderAccounts(false);return;}

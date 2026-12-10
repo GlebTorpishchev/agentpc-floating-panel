@@ -16,6 +16,7 @@ function openRouterController(context,vscode,audio,onUpdate=()=>{},load=fetchCat
   let selectedId=context.globalState.get('openrouterModel',''),favorites=context.globalState.get('openrouterFavorites',[]);
   if(model.isBatch(selectedId))selectedId='';
   if(!Array.isArray(favorites))favorites=[];
+  let favoriteWrites=Promise.resolve();
   const value=()=>({type:'openrouter',value:{models:rows,updatedAt,selectedId,favorites,configured:models.length>0,configuredIds:models.map(m=>m.id),busy:!!pending,pending,error,notice,setup:context.globalState.get('openrouterSetup',false)}});
   function snapshot(){
     if(disposed)return;
@@ -26,6 +27,20 @@ function openRouterController(context,vscode,audio,onUpdate=()=>{},load=fetchCat
   async function connections(){models=vscode.lm?await vscode.lm.selectChatModels({vendor:'openrouter'}):[];models=models.filter(m=>m.vendor==='openrouter');}
   async function catalog(){if(rows.length&&Date.now()-updatedAt<CATALOG_TTL)return;rows=await load();if(!rows.length)throw new Error('catalog');updatedAt=Date.now();}
   function selected(){return rows.find(row=>row.id===selectedId);}
+  function toggleFavorite(id){
+    if(!model.validId(id)||!rows.some(row=>row.id===id))return;
+    favoriteWrites=favoriteWrites.then(async()=>{
+      if(disposed)return;
+      const next=favorites.includes(id)?favorites.filter(saved=>saved!==id):[...favorites,id].slice(-100);
+      let saveError;
+      try{
+        await context.globalState.update('openrouterFavorites',next);
+        favorites=next;
+      }catch{saveError='Не удалось сохранить избранное.';}
+      if(!disposed)onUpdate({type:'openrouterFavorites',favorites,error:saveError});
+    });
+    return favoriteWrites;
+  }
   async function select(id){if(!model.validId(id)||!rows.some(row=>row.id===id))return;selectedId=id;await context.globalState.update('openrouterModel',id);notice='Выбрано для нового API-чата. Текущий диалог не переключён.';}
   async function enableByok(){
     const config=vscode.workspace?.getConfiguration('chat.agentHost');
@@ -74,7 +89,9 @@ function openRouterController(context,vscode,audio,onUpdate=()=>{},load=fetchCat
     notice='Открыт новый чат OpenRouter · API. Отправка сообщений расходует баланс OpenRouter.';
   }
   async function action(request){
-    if(pending||disposed)return;
+    if(disposed)return;
+    if(request.action==='favorite')return toggleFavorite(request.modelId);
+    if(pending)return;
     if(request.action==='details'){
       const url=model.modelUrl(rows.find(row=>row.id===(request.modelId??selectedId)));
       if(!url)return;
@@ -91,7 +108,6 @@ function openRouterController(context,vscode,audio,onUpdate=()=>{},load=fetchCat
       if(request.action==='manage')await manage();
       if(request.action==='pick')await pick();
       if(request.action==='select')await select(request.modelId);
-      if(request.action==='favorite'&&model.validId(request.modelId)&&rows.some(row=>row.id===request.modelId)){favorites=favorites.includes(request.modelId)?favorites.filter(id=>id!==request.modelId):[...favorites,request.modelId].slice(-100);await context.globalState.update('openrouterFavorites',favorites);}
       if(request.action==='chat')await chat();
     }catch(failure){
       error=({selection:'Сначала выберите модель OpenRouter.',configuration:'Модель ещё не настроена в VS Code. Добавьте API-ключ или откройте настройки OpenRouter.',unsupported:'В этой версии VS Code команда недоступна. Откройте «Chat: Manage Language Models» вручную.',policy:'BYOK-модели заблокированы политикой VS Code.',key:'Некорректный формат ключа OpenRouter.'})[failure.message]||'Не удалось выполнить действие OpenRouter. Проверьте соединение и настройки API в VS Code.';
