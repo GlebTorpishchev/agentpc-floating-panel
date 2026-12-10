@@ -48,7 +48,7 @@ function harness(savedAppearance,mimvoxConfigured=false){
     return require(name);
   };
   const exports={};
-  const nativePlatform={...process,platform:'win32'};
+  const nativePlatform={...process,platform:'win32',arch:'x64'};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/extension.js'),'utf8'),{require:customRequire,exports,process:nativePlatform,Buffer,setTimeout:setTimer,clearTimeout:clearTimer});
   return{activate:()=>exports.activate(context),commands,commandCalls,requests,children,advance,state,get audio(){return audio;},get picks(){return picks;},dispose(){for(const item of context.subscriptions)item.dispose();}};
 }
