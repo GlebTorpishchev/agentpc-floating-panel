@@ -2,8 +2,9 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const model=require('../media/openrouter-model'),accounts=require('../media/account-model');
 const {openRouterController}=require('../src/openrouter-controller');
+const {providerController}=require('../src/provider-controller');
 const raw={data:[
-  {id:'alpha/code',name:'Alpha Code',context_length:200000,pricing:{prompt:'0.000001',completion:'0.000002'},supported_parameters:['tools','reasoning'],architecture:{input_modalities:['text','image'],output_modalities:['text']}},
+  {id:'alpha/code',canonical_slug:'alpha/code-latest',name:'Alpha Code',context_length:200000,pricing:{prompt:'0.000001',completion:'0.000002'},supported_parameters:['tools','reasoning'],architecture:{input_modalities:['text','image'],output_modalities:['text']}},
   {id:'beta/free',name:'Beta Free',context_length:32000,pricing:{prompt:'0',completion:'0'},supported_parameters:['tools']},
   {id:'beta/unknown-price',supported_parameters:['tools']},
   {id:'other/no-tools',supported_parameters:[]},
@@ -12,12 +13,14 @@ const raw={data:[
 ]};
 const rows=model.catalog(raw);
 function harness({key,configured=[],commands,load,policy}={}){
-  const sent=[],calls=[],state=new Map(),inputs=[],settings=[],picks=[];let loads=0;
+  const sent=[],calls=[],state=new Map(),inputs=[],settings=[],picks=[],opened=[];let loads=0;
   const available=['lm.addLanguageModelsProviderGroup','workbench.action.chat.open'];
   const vscode={ConfigurationTarget:{Global:1},workspace:{getConfiguration:section=>({inspect:()=>({policyValue:policy}),get:()=>false,update:async(key,value,target)=>settings.push({section,key,value,target})})},QuickPickItemKind:{Separator:-1},Uri:{from:x=>x},lm:{selectChatModels:async selector=>{assert.deepEqual(selector,{vendor:'openrouter'});return configured;}},commands:{getCommands:async()=>commands||available,executeCommand:async(...args)=>{calls.push(args);}},window:{showInputBox:async options=>{inputs.push(options);return key;},showQuickPick:async (choices,options)=>{picks.push({choices,options});return choices.find(c=>c.id);}}};
+  vscode.Uri.parse=uri=>uri;
+  vscode.env={openExternal:async uri=>{opened.push(uri);return true;}};
   const controller=openRouterController({globalState:{get:(key,fallback)=>state.get(key)??fallback,update:async(key,value)=>state.set(key,value)}},vscode,{send:value=>sent.push(value)},value=>sent.push(value),async()=>{loads++;return load?load():rows;});
   const act=(action,extra={})=>controller.message({type:'openrouterAction',action,...extra});
-  return {controller,act,sent,calls,state,inputs,settings,picks,get loads(){return loads;}};
+  return {controller,act,sent,calls,state,inputs,settings,picks,opened,get loads(){return loads;}};
 }
 test('OpenRouter catalog keeps agent models, capability filters, prices, provider grouping and unknown costs',()=>{
   assert.equal(rows.length,3);assert.equal(rows[0].inputPrice,1);assert.equal(rows[0].outputPrice,2);assert.equal(rows[0].context,200000);
@@ -25,6 +28,32 @@ test('OpenRouter catalog keeps agent models, capability filters, prices, provide
   assert.equal(model.filter(rows,{category:'free'}).length,1);assert.equal(model.filter(rows,{query:'alpha code',provider:'alpha'}).length,1);
   assert.equal(model.filter(rows,{category:'favorites',favorites:['beta/free']}).length,1);assert.equal(rows.find(r=>r.id==='beta/unknown-price').inputPrice,null);
   assert.equal(model.validId('https://bad.invalid/\n'),false);
+});
+
+test('model page uses the catalog slug on OpenRouter and does not change model or start a chat',async()=>{
+  assert.equal(model.modelUrl({slug:'//example.invalid',id:'bad\nslug'}),undefined);
+  assert.equal(model.modelUrl({id:'alpha/model:free'}),'https://openrouter.ai/alpha/model%3Afree');
+  const h=harness();
+  await h.act('details',{modelId:'alpha/code'});
+  assert.deepEqual(h.opened,[]);
+  await h.act('catalog');await h.act('select',{modelId:'alpha/code'});
+  await h.act('details',{modelId:'https://example.invalid'});
+  await h.act('details',{modelId:'alpha/code'});
+  assert.deepEqual(h.opened,['https://openrouter.ai/alpha/code-latest']);
+  assert.equal(h.sent.at(-2).value.hasModelPage,true);
+  assert.match(h.sent.at(-2).value.modelSummary,/\$1 вход \/ \$2 выход/);
+  assert.deepEqual(h.calls,[]);h.controller.dispose();
+});
+
+test('adding an API provider opens the BYOK model manager instead of inheriting the last Codex chat',async()=>{
+  const calls=[];
+  const providers=providerController({commands:{executeCommand:async(...args)=>{calls.push(args);}},
+    extensions:{getExtension:()=>undefined}});
+  await providers.openApiSettings();await providers.openSubscription('kimi');await providers.openSubscription('deepseek');
+  assert.deepEqual(calls,[
+    ['workbench.action.chat.manage',undefined,'agent-host-copilotcli'],
+    ['workbench.extensions.search','@id:moonshot-ai.kimi-code'],
+  ]);
 });
 
 test('async Batch variants cannot be selected for an interactive chat; variable and tiny prices stay explicit',async()=>{

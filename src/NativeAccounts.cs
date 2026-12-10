@@ -17,7 +17,7 @@ internal static partial class NativePlayer {
     static Dictionary<string,object> AccountsValue;
     static Dictionary<string,object> OpenRouterValue;
     static Label RouterModel, RouterNotice;
-    static Button RouterKey, RouterPick, RouterChat;
+    static Button RouterKey, RouterPick, RouterChat, RouterDetails;
     static bool AccountsBusy, AccountsSizing;
     static string AccountsError="", AccountsNotice="", AccountsProgress="";
     static Color AccountAccent=Color.FromArgb(179,161,237), AccountInk=Color.FromArgb(25,21,34);
@@ -258,7 +258,7 @@ internal static partial class NativePlayer {
         AccountsRows.SizeChanged+=delegate{ResizeAccountsContent();};
         AccountsWindow.SizeChanged+=delegate{RenderAccountsStatus();};
         AccountsWindow.Controls.Add(AccountsRows);AccountsWindow.Controls.Add(heading);AccountsWindow.Controls.Add(AccountsStatus);
-        AccountsWindow.FormClosed+=delegate{AccountsWindow=null;AccountsRows=null;AccountsStatus=null;AccountsRefresh=null;AccountsAvailable=null;AccountsAdd=null;AccountsCancel=null;AccountsBrowser=null;AccountsRemoved=null;RouterModel=null;RouterNotice=null;RouterKey=null;RouterPick=null;RouterChat=null;Send(new{type="accountsClosed"});};
+        AccountsWindow.FormClosed+=delegate{AccountsWindow=null;AccountsRows=null;AccountsStatus=null;AccountsRefresh=null;AccountsAvailable=null;AccountsAdd=null;AccountsCancel=null;AccountsBrowser=null;AccountsRemoved=null;RouterModel=null;RouterNotice=null;RouterKey=null;RouterPick=null;RouterChat=null;RouterDetails=null;Send(new{type="accountsClosed"});};
         if(Owner!=IntPtr.Zero)SetWindowLongPtr(AccountsWindow.Handle,-8,Owner);
         int dark=1;DwmSetWindowAttribute(AccountsWindow.Handle,20,ref dark,4);SetWindowTheme(AccountsRows.Handle,"DarkMode_Explorer",null);
         RenderAccounts();AccountsWindow.Show();ResizeAccountsContent();
@@ -387,8 +387,13 @@ internal static partial class NativePlayer {
         RouterKey.Click+=delegate{Send(new{type="openrouterAction",action="key"});};routerTools.Controls.Add(RouterKey,0,0);
         RouterPick=new AccountButton("Выбрать модель"){Dock=DockStyle.Fill,AccessibleName="Выбрать модель OpenRouter"};
         RouterPick.Click+=delegate{Send(new{type="openrouterAction",action="pick"});};routerTools.Controls.Add(RouterPick,2,0);router.Controls.Add(routerTools);
-        RouterChat=new AccountButton("Открыть чат · API"){Primary=true,AccessibleName="Новый чат OpenRouter API",Margin=new Padding(0,10,0,0)};
-        RouterChat.Click+=delegate{Send(new{type="openrouterAction",action="chat"});};router.Controls.Add(RouterChat);
+        var routerActions=new TableLayoutPanel{Height=36,ColumnCount=3,RowCount=1,Margin=new Padding(0,8,0,0)};
+        foreach(ColumnStyle column in routerTools.ColumnStyles)routerActions.ColumnStyles.Add(new ColumnStyle(column.SizeType,column.Width));
+        RouterChat=new AccountButton("Открыть чат · API"){Dock=DockStyle.Fill,Primary=true,AccessibleName="Новый чат OpenRouter API"};
+        RouterChat.Click+=delegate{Send(new{type="openrouterAction",action="chat"});};routerActions.Controls.Add(RouterChat,0,0);
+        RouterDetails=new AccountButton("Страница модели ↗"){Dock=DockStyle.Fill};
+        RouterDetails.Click+=delegate{Send(new{type="openrouterAction",action="details",modelId=AccountText(OpenRouterValue,"selectedId")});};
+        routerActions.Controls.Add(RouterDetails,2,0);router.Controls.Add(routerActions);
         AccountsRows.Controls.Add(router);
         UpdateOpenRouterControls();
         AccountsRows.ResumeLayout();ResizeAccountsContent();
@@ -400,11 +405,14 @@ internal static partial class NativePlayer {
         bool busy=AccountFlag(OpenRouterValue,"busy");
         // Disabling a focused button otherwise moves focus to another account at
         // the top; the next window activation can then scroll back to that account.
-        if(busy&&(RouterKey.ContainsFocus||RouterPick.ContainsFocus||RouterChat.ContainsFocus))AccountsRows.Focus();
+        if(busy&&(RouterKey.ContainsFocus||RouterPick.ContainsFocus||RouterChat.ContainsFocus||RouterDetails.ContainsFocus))AccountsRows.Focus();
         RouterModel.Text=selected.Length>0?"Для нового API-чата: "+selected:"Выберите модель и добавьте API-ключ в VS Code.";
+        string summary=AccountText(OpenRouterValue,"modelSummary");
+        if(summary.Length>0)RouterModel.Text+="\n"+summary;
         RouterNotice.Text=error.Length>0?error:notice.Length>0?notice:"Откроется отдельный диалог. Оплата — после отправки сообщения.";
         RouterKey.Text=AccountFlag(OpenRouterValue,"configured")||AccountFlag(OpenRouterValue,"setup")?"API-ключ и настройки":"Добавить API-ключ";
         RouterKey.Enabled=!busy;RouterPick.Enabled=!busy;RouterChat.Enabled=!busy&&selected.Length>0;
+        RouterDetails.Enabled=!busy&&AccountFlag(OpenRouterValue,"hasModelPage");
     }
     static void RenderOpenRouter() {
         if(AccountsRows==null||RouterModel==null)return;

@@ -9,7 +9,7 @@
     "LICENSE-ws",
     "README.md",
     "docs/example-panel-controls.png",
-    "docs/example-panel-local.png",
+    "docs/example-panel-toolbar.png",
     "docs/example-panel-usage.png",
     "docs/extend-providers-and-voice.md",
     "docs/install-and-use.md",
@@ -77,8 +77,8 @@
     "media/logo-openai.svg": "2b4a04ddc2395b20d168694d3850ce2050a702c4a0cdeb4d8b31b9a970481a8c",
     "media/logo-openrouter.svg": "385bbf00cd5718ad652fdfc05b4b4e7d0ea3a834cfd807e1133d3bee2b9a7c81",
     "src/cmudict.json.gz": "bc64a7708eb4edb463bdd72b0810e3fb33eebf68d9038ab8560034a9690d99ac",
-    "docs/example-panel-controls.png": "041360c96d243a5c4c4a0883eadb006f444189cf419cad5ba872d1499128e89a",
-    "docs/example-panel-usage.png": "bd088f9d51279fb74e3b74bb62f2dd74ae95f02b2325dcd9ab00a2b55441b7c7",
-    "docs/example-panel-local.png": "8379080f8ba12991097ee3aef09cf8015317c6b719fff19b7c82bdeca4926695"
+    "docs/example-panel-controls.png": "e5760d2b5fa4d5e077c53d2c41df0e4974b6472565b1121d669a67f936b1be58",
+    "docs/example-panel-usage.png": "863e49fe94f4784df88dfd49f8dcb09f9ac7ffb0c45f9c672c7cbe7253b10050",
+    "docs/example-panel-toolbar.png": "ede7ee50bc3a309a038ffecfd46b0a6b641c69c1c4d192ad9aad24b814e78f07"
   }
 }

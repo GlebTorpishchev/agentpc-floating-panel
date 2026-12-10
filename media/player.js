@@ -12,14 +12,36 @@
   const date=n=>new Date(n*1000).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   const decimal=n=>Number(n).toLocaleString('ru-RU',{maximumFractionDigits:2});
   const node=(tag,text,className)=>{const value=document.createElement(tag);if(text!==undefined)value.textContent=text;if(className)value.className=className;return value;};
+  for(const select of document.querySelectorAll('select')){
+    const wrapper=node('span',undefined,'select-field');
+    select.before(wrapper);wrapper.append(select);
+  }
   const routerAction=(action,modelId)=>send({type:'openrouterAction',action,...(modelId?{modelId}:{})});
-  el('router-key').onclick=()=>routerAction('key');el('router-catalog').onclick=()=>routerAction('catalog');el('router-manage').onclick=()=>routerAction('manage');el('router-chat').onclick=()=>routerAction('chat');
+  el('router-details').onclick=()=>routerAction('details',routerState.selectedId);
+  el('router-key').onclick=()=>routerAction('key');el('router-catalog').onclick=()=>routerAction('catalog');el('router-chat').onclick=()=>routerAction('chat');
   el('router-favorite').onclick=()=>routerAction('favorite',routerState.selectedId);
   el('router-model').onchange=()=>{routerState.selectedId=el('router-model').value;routerAction('select',routerState.selectedId);renderRouterChoice();};
   for(const id of ['router-search','router-provider','router-category'])el(id).addEventListener(id==='router-search'?'input':'change',renderRouterModels);
   function renderRouterChoice(){
     const row=routerState.models.find(row=>row.id===routerState.selectedId),favorite=routerState.favorites.includes(routerState.selectedId);
-    el('router-model-info').textContent=row?row.id+' · '+router.summary(row):'Выберите модель в каталоге.';
+    el('router-model-info').textContent=row?row.id:'Выберите модель в каталоге.';
+    const specs=el('router-specs');
+    specs.replaceChildren();
+    specs.hidden=!row;
+    el('router-details').hidden=!router.modelUrl(row);
+    el('router-details').disabled=Boolean(routerState.busy);
+    if(row){
+      const features=[row.reasoning?'Рассуждения':null,row.vision?'Изображения':null,'Инструменты'].filter(Boolean).join(' · ');
+      for(const [label,value] of [
+        ['Вход / 1 млн токенов',router.cost(row.inputPrice)],
+        ['Выход / 1 млн токенов',router.cost(row.outputPrice)],
+        ['Контекст',router.tokens(row.context)],
+        ['Возможности',features],
+        ...(row.variablePrice?[['Тариф','Зависит от поставщика или времени']]:[]),
+      ]){
+        const field=node('div');field.append(node('dt',label),node('dd',value));specs.append(field);
+      }
+    }
     el('router-favorite').disabled=!row||routerState.busy;el('router-favorite').textContent=favorite?'★':'☆';el('router-favorite').setAttribute('aria-pressed',String(favorite));
     el('router-favorite').setAttribute('aria-label',favorite?'Убрать модель из избранного':'Добавить модель в избранное');
     el('router-chat').disabled=!row||routerState.busy;el('router-chat').title=routerState.configured?'Новый диалог через OpenRouter · оплачивается по API':'Сначала добавьте API-ключ в VS Code';
@@ -27,7 +49,7 @@
   function renderRouterModels(){
     const rows=router.filter(routerState.models,{query:el('router-search').value,provider:el('router-provider').value,category:el('router-category').value,favorites:routerState.favorites});
     const groups=new Map();el('router-model').replaceChildren();const placeholder=node('option',rows.length?'Выберите модель…':'Модели не найдены');placeholder.value='';el('router-model').append(placeholder);
-    for(const row of rows){let group=groups.get(row.provider);if(!group){group=node('optgroup');group.label=row.provider;groups.set(row.provider,group);el('router-model').append(group);}const option=node('option',row.name);option.value=row.id;group.append(option);}
+    for(const row of rows){let group=groups.get(row.provider);if(!group){group=node('optgroup');group.label=row.provider;groups.set(row.provider,group);el('router-model').append(group);}const option=node('option',row.name+' · '+router.cost(row.inputPrice)+' / '+router.cost(row.outputPrice));option.value=row.id;group.append(option);}
     el('router-model').value=routerState.selectedId;el('router-count').textContent='· '+rows.length;renderRouterChoice();
   }
   function renderRouter(s){
@@ -35,11 +57,14 @@
     const provider=el('router-provider').value;el('router-provider').replaceChildren(node('option','Все поставщики'));el('router-provider').firstChild.value='';
     for(const value of [...new Set(routerState.models.map(row=>row.provider))]){const option=node('option',value);option.value=value;el('router-provider').append(option);}el('router-provider').value=provider;
     el('router-browser').hidden=!routerState.models.length;el('router-key').textContent=s.configured||s.setup?'API-ключ и подключение':'Добавить API-ключ';
-    for(const id of ['router-key','router-catalog','router-manage','router-model'])el(id).disabled=Boolean(s.busy);
-    el('router-status').textContent=s.error||s.notice||(s.busy?'Подождите…':s.configured?'OpenRouter настроен в VS Code. Платные запросы — только после отправки сообщения.':'Ключ вводится в защищённом поле VS Code. В чат его присылать не нужно.');
+    for(const id of ['router-key','router-catalog','router-model'])el(id).disabled=Boolean(s.busy);
+    el('router-catalog').classList.toggle('loading',s.pending==='catalog');
+    el('router-catalog').setAttribute('aria-busy',String(s.pending==='catalog'));
+    const status=s.error||s.notice||(s.busy?'Подождите…':s.configured?'':'Ключ вводится в защищённом поле VS Code.');
+    el('router-status').textContent=status;el('router-status').hidden=!status;
     renderRouterModels();
   }
-  for(const speed of [.85,1,1.15,1.25,1.5,1.75,2]){
+  for(const speed of [.85,1,1.1,1.15,1.25,1.35,1.5,1.75,2]){
     const button=node('button',decimal(speed)+'×');button.dataset.speed=String(speed);button.onclick=()=>send({type:'speed',value:speed});el('presets').append(button);
   }
   el('read').onclick=()=>send({type:'read'});el('stop').onclick=()=>send({type:'stop'});el('select').onclick=()=>send({type:'select'});
@@ -68,6 +93,8 @@
       mimvox:'Отдельное приложение и выбранная в нём модель. OmniVoice: ориентир около 12 ГБ RAM при работе на CPU; GPU заметно ускоряет.',
     })[engine];
     const needsSetup=engine==='silero'&&s.sileroConfigured===false||engine==='mimvox'&&!s.mimvoxConfigured;
+    if(needsSetup&&!el('voice-options').dataset.setup){el('voice-options').open=true;el('voice-options').dataset.setup='true';}
+    if(!needsSetup)delete el('voice-options').dataset.setup;
     el('voice-setup').hidden=!needsSetup;
     el('voice-setup').textContent=engine==='mimvox'?'Скачать MimVox':'Установить Silero';
     el('voice-setup').disabled=s.installing===true;
@@ -121,7 +148,7 @@
   el('accounts-refresh').onclick=()=>action('refresh');el('accounts-available').onclick=()=>action('available');
   el('accounts-add').onclick=()=>action('add');el('login-cancel').onclick=()=>action('cancel_add');
   el('login-browser').onclick=()=>action('open_login_browser');
-  for(const [button,provider] of [['codex-open','codex'],['claude-add','claude'],['gemini-open','gemini']]){
+  for(const [button,provider] of [['codex-open','codex'],['claude-add','claude'],['gemini-open','gemini'],['kimi-open','kimi']]){
     el(button).onclick=()=>send({type:'openSubscription',provider});
   }
   el('other-api').onclick=()=>send({type:'openApiSettings'});
@@ -140,6 +167,7 @@
       ? 'Не удалось открыть браузер. Нажмите «Открыть браузер» для повтора.'
       : 'Завершите вход в браузере на этом ПК. Текущий аккаунт не переключится.';
     el('login-status').textContent=({starting:'Готовлю вход ChatGPT в браузере на ПК…',waiting,completed:'Вход завершён. Аккаунт есть в списке.',failed:'Не удалось подготовить или завершить вход. Повторите добавление.',expired:'Время входа истекло. Повторите добавление.'}[login?.status]||'');
+    el('connection').classList.toggle('agent-working',accounts?.nativeReady===true&&accounts.busy===true);
     el('connection').textContent=!accounts?'Нет данных':!accounts.nativeReady?'Ожидает Codex':accounts.busy?'Агент работает':'Подключено';
     el('accounts-status').textContent=busy?(accountProgress||'Подождите, обновляю подключение…'):accountMessage||(!accounts?'Подключаюсь к помощнику ПК…':!accounts.nativeReady?'Codex ещё не подтвердил текущий вход. Переключение пока недоступно.':accounts.busy?'Агент работает или ждёт ответа. Переключение доступно после завершения.':'Время — как на вашем ПК. Другие аккаунты: последние известные данные.');
     el('accounts-status').classList.toggle('warning',!busy&&accountError);el('accounts-status').classList.toggle('success',!busy&&!accountError&&!!accountMessage);
@@ -191,14 +219,15 @@
     if(s.type!=='state')return;
     const official=s.accountHelper===false;
     el('codex-helper').hidden=official;el('codex-official').hidden=!official;
-    el('quota-mono').closest('label').hidden=official;
-    if(official)el('connection').textContent='Вход через Codex';
+    el('quota-mono').closest('label').querySelector('.quota-preview').hidden=!official;
+    if(official){el('connection').textContent='Вход через Codex';el('connection').classList.remove('agent-working');}
     el('read').disabled=!s.readEnabled;el('read').title=s.readHint||'';
     const loading=s.phase==='preparing'||s.phase==='buffering';
     el('read').classList.toggle('processing',loading);
     el('read').classList.toggle('playing',s.phase==='playing');
     el('read').setAttribute('aria-busy',String(loading));
-    el('read-label').textContent=s.phase==='playing'?'⏸ Пауза':s.phase==='paused'?'▶ Продолжить':loading?'Готовлю звук…':'▶ Озвучить ответ';
+    el('read').classList.toggle('speaker-idle',!loading&&s.phase!=='paused'&&s.phase!=='playing');
+    el('read-label').textContent=s.phase==='playing'?'⏸ Пауза':s.phase==='paused'?'▶ Продолжить':loading?'Готовлю звук…':'Озвучить ответ';
     duration=s.duration||0;el('source').textContent=s.source||'Выберите завершённый ответ Codex';el('text').textContent=s.text||'Текст появится после выбора ответа.';
     el('speed').value=String(s.speed);el('speedvalue').textContent=decimal(s.speed)+'×';
     for(const button of el('presets').children)button.classList.toggle('selected',Number(button.dataset.speed)===s.speed);

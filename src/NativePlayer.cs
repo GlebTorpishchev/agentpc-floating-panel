@@ -96,6 +96,8 @@ internal static partial class NativePlayer {
     static System.Windows.Forms.Timer PopupDelay, PopupAnimation;
     static System.Windows.Forms.Timer VoiceTimer;
     static readonly Stopwatch VoiceClock=Stopwatch.StartNew();
+    const double SpeedHighlightDuration=.24;
+    static double SpeedHighlightUntil;
     static bool ShowStop;
     static string ReadHint="";
     static bool HintShown;
@@ -118,7 +120,14 @@ internal static partial class NativePlayer {
         MonitorTimer = new System.Windows.Forms.Timer { Interval = 100 };
         MonitorTimer.Tick += delegate { Monitor(); };
         VoiceTimer=new System.Windows.Forms.Timer{Interval=40};
-        VoiceTimer.Tick+=delegate{PaintVoiceFrame(SpeakButton);PaintVoiceFrame(MicrophoneButton);};
+        VoiceTimer.Tick+=delegate{
+            PaintVoiceFrame(SpeakButton);PaintVoiceFrame(MicrophoneButton);
+            if(SpeedHighlightUntil<=0)return;
+            SpeedButton.Invalidate();
+            if(VoiceClock.Elapsed.TotalSeconds>=SpeedHighlightUntil){
+                SpeedHighlightUntil=0;RefreshMotionTimer();
+            }
+        };
         var input = new Thread(ReadInput) { IsBackground = true }; input.Start();
         Send(new { type = "ready", pid = Process.GetCurrentProcess().Id });
         Application.Run();
@@ -215,7 +224,7 @@ internal static partial class NativePlayer {
                 if(Toolbar!=null){
                     bool loading=phase=="preparing"||phase=="buffering";
                     ShowStop=data.ContainsKey("canStop")&&(bool)data["canStop"];
-                    SpeedButton.Text=Speed.ToString("0.##",CultureInfo.GetCultureInfo("ru-RU"))+"×";
+                    UpdateSpeedButton();
                     StopButton.Visible=ShowStop;StopButton.Enabled=ShowStop;
                     SpeakButton.Enabled=data.ContainsKey("readEnabled")?(bool)data["readEnabled"]:!loading;
                     SpeakButton.Glyph=loading?null:phase=="playing"?PauseIcon:phase=="paused"?PlayIcon:SpeakerIcon;
@@ -296,15 +305,24 @@ internal static partial class NativePlayer {
             button.Seconds=0;
             ApplyVoicePalette(button);
         } else button.Invalidate();
-        bool active=Toolbar!=null&&Toolbar.Visible&&(SpeakButton.Motion!=VoiceMotion.Idle||MicrophoneButton.Motion!=VoiceMotion.Idle);
+        RefreshMotionTimer();
+    }
+    static void RefreshMotionTimer() {
+        bool active=Toolbar!=null&&Toolbar.Visible&&(SpeakButton.Motion!=VoiceMotion.Idle||MicrophoneButton.Motion!=VoiceMotion.Idle||SpeedHighlightUntil>0);
         int enable;
         VoiceTimer.Enabled=active&&SystemParametersInfo(0x1042,0,out enable,0)&&enable!=0;
     }
     static void ChangeSpeed(double value, Label label) {
-        Speed = Math.Round(Math.Max(.5, Math.Min(2, value)) * 20) / 20;
+        double newSpeed=Math.Round(Math.Max(.5, Math.Min(2, value)) * 20) / 20;
+        int motionEnabled;
+        if(Speed!=newSpeed&&SpeedButton!=null&&SystemParametersInfo(0x1042,0,out motionEnabled,0)&&motionEnabled!=0) {
+            SpeedHighlightUntil=VoiceClock.Elapsed.TotalSeconds+SpeedHighlightDuration;
+        }
+        Speed=newSpeed;
         if(Session != null) Set(Session, SessionType, "PlaybackRate", Speed);
+        if(SpeedButton!=null){UpdateSpeedButton();ResizeToolbar();RefreshMotionTimer();}
         label.Text = Speed.ToString("0.##", CultureInfo.GetCultureInfo("ru-RU")) + "×";
-        foreach(Control control in label.Parent.Controls){var button=control as Button;if(button!=null&&button.Tag is double){bool selected=Math.Abs((double)button.Tag-Speed)<.001;button.BackColor=selected?Color.FromArgb(0,91,161):Color.FromArgb(47,47,47);button.FlatAppearance.BorderColor=selected?Color.FromArgb(117,182,255):Color.FromArgb(85,85,85);}}
+        foreach(Control control in label.Parent.Controls){var button=control as Button;if(button!=null&&button.Tag is double){bool selected=Math.Abs((double)button.Tag-Speed)<.001;button.BackColor=selected?AccountAccent:Color.FromArgb(47,47,47);button.ForeColor=selected?AccountInk:Color.White;}}
         Send(new { type = "speed", value = Speed });
     }
     static Image Icon(string name){return Icon(name,Color.White);}
@@ -331,46 +349,7 @@ internal static partial class NativePlayer {
         }
         if(!name.StartsWith("Code",StringComparison.OrdinalIgnoreCase))return;
         Owner=candidate;
-        if(Toolbar==null){
-            Toolbar=new ToolbarForm { FormBorderStyle=FormBorderStyle.None, ShowInTaskbar=false, BackColor=Color.FromArgb(40,40,40), StartPosition=FormStartPosition.Manual, AutoScaleMode=AutoScaleMode.None };
-            Tips=new ToolTip();
-            SpeakerIcon=Icon("speaker");DimSpeakerIcon=Icon("speaker",Color.FromArgb(125,125,125));PlayIcon=Icon("play");PauseIcon=Icon("pause");StopIcon=Icon("stop");OpenIcon=Icon("open");
-            SpeakButton=new VoiceButton{Width=32,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(47,47,47),ForeColor=Color.White,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};
-            MicrophoneButton=new VoiceButton{Width=32,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(47,47,47),ForeColor=Color.White,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};
-            MicrophoneButton.Glyph=Icon("microphone");
-            StopButton=Button("",32);SpeedButton=Button("1,15×",46);var open=Button("",32);AccountsButton=Button("",32);
-            SpeakButton.Glyph=SpeakerIcon;SpeakButton.DisabledGlyph=DimSpeakerIcon;StopButton.Image=StopIcon;open.Image=OpenIcon;
-            var row=new FlowLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(3),WrapContents=false,BackColor=Toolbar.BackColor };
-            // Disabled buttons do not receive WinForms hover events; use their
-            // parent's mouse events so the wait hint remains available.
-            row.MouseMove+=delegate(object sender,MouseEventArgs e){
-                if(!SpeakButton.Enabled&&SpeakButton.Bounds.Contains(e.Location)){
-                    if(!HintShown){Tips.Show(ReadHint,row,SpeakButton.Left,SpeakButton.Top-36,5000);HintShown=true;}
-                }else if(HintShown){Tips.Hide(row);HintShown=false;}
-            };
-            row.MouseLeave+=delegate{if(HintShown){Tips.Hide(row);HintShown=false;}};
-            foreach(var button in new Button[]{MicrophoneButton,SpeakButton,StopButton,SpeedButton,AccountsButton,open}){button.Height=28;button.Margin=new Padding(1);button.FlatAppearance.BorderSize=0;row.Controls.Add(button);}
-            LocalDictation.Setup(MicrophoneButton,Tips,Dispatch,Send,()=>Owner,phase=>{
-                var motion=phase=="recording"?VoiceMotion.Recording:
-                    phase=="preparing"||phase=="transcribing"?VoiceMotion.Loading:VoiceMotion.Idle;
-                if(MicrophoneButton.Motion!=motion)SetVoiceMotion(MicrophoneButton,motion);
-            });
-            AccountsButton.AccessibleName="Аккаунты и лимиты";AccountsButton.Paint+=PaintAccountToolbarGlyph;
-            AccountsButton.Disposed+=delegate{if(AccountToolbarGlyph!=null)AccountToolbarGlyph.Dispose();AccountToolbarGlyph=null;};
-            UpdateAccountToolbarGlyph();AccountsButton.Click+=delegate{Send(new{type="button",command="accounts"});};
-            SpeakButton.AccessibleName="Озвучить ответ";StopButton.AccessibleName="Остановить озвучку";SpeedButton.AccessibleName="Выбрать скорость озвучки";open.AccessibleName="Открыть центр управления";
-            Tips.SetToolTip(SpeakButton,"Озвучить последний ответ");Tips.SetToolTip(StopButton,"Остановить озвучку");Tips.SetToolTip(SpeedButton,"Скорость озвучки");Tips.SetToolTip(open,"Центр управления · диктовка, озвучка, аккаунты и API");
-            SpeakButton.Click+=delegate{Send(new{type="button",command="read"});};StopButton.Click+=delegate{Send(new{type="button",command="stop"});};SpeedButton.Click+=delegate{ShowPopup();};open.Click+=delegate{Send(new{type="button",command="open"});};
-            var grip=new Panel{Width=12,Height=28,Margin=new Padding(4,1,1,1),Cursor=Cursors.SizeAll,AccessibleName="Перетащить панель озвучки"};
-            grip.Paint+=delegate(object sender,PaintEventArgs e){using(var brush=new SolidBrush(Color.FromArgb(150,150,150))){for(int y=8;y<=18;y+=5){e.Graphics.FillEllipse(brush,3,y,2,2);e.Graphics.FillEllipse(brush,8,y,2,2);}}};
-            Tips.SetToolTip(grip,"Перетащить панель. Положение запоминается.");
-            grip.MouseDown+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left){if(Popup!=null)Popup.Close();Dragging=true;DragCursor=Cursor.Position;DragLocation=Toolbar.Location;grip.Capture=true;}};
-            grip.MouseMove+=delegate{if(Dragging){Point cursor=Cursor.Position;Toolbar.Location=ClampToolbar(new Point(DragLocation.X+cursor.X-DragCursor.X,DragLocation.Y+cursor.Y-DragCursor.Y));}};
-            grip.MouseUp+=delegate{if(Dragging){Dragging=false;grip.Capture=false;RememberPosition();}};
-            grip.MouseCaptureChanged+=delegate{if(Dragging){Dragging=false;RememberPosition();}};
-            row.Controls.Add(grip);
-            StopButton.Enabled=false;StopButton.Visible=false;Toolbar.Controls.Add(row);
-        }
+        if(Toolbar==null)BuildToolbar();
         ResizeToolbar();
         IntPtr toolbarHandle=Toolbar.Handle;SetWindowLongPtr(toolbarHandle,-8,Owner);
         RepositionToolbar();Toolbar.Show();
@@ -379,13 +358,63 @@ internal static partial class NativePlayer {
         LocationHook=SetWinEventHook(0x800B,0x800B,IntPtr.Zero,LocationCallback,process,0,2);
         Send(new{type="toolbarAttached",owner=Owner.ToInt64(),ownerPid=process,width=Toolbar.Width,height=Toolbar.Height});
     }
+    static void BuildToolbar() {
+        Toolbar=new ToolbarForm { FormBorderStyle=FormBorderStyle.None, ShowInTaskbar=false, BackColor=Color.FromArgb(40,40,40), StartPosition=FormStartPosition.Manual, AutoScaleMode=AutoScaleMode.None };
+        Tips=new ToolTip();
+        SpeakerIcon=Icon("speaker");DimSpeakerIcon=Icon("speaker",Color.FromArgb(125,125,125));PlayIcon=Icon("play");PauseIcon=Icon("pause");StopIcon=Icon("stop");OpenIcon=Icon("open");
+        SpeakButton=new VoiceButton{Width=32,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(47,47,47),ForeColor=Color.White,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};
+        MicrophoneButton=new VoiceButton{Width=32,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(47,47,47),ForeColor=Color.White,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};
+        MicrophoneButton.Glyph=Icon("microphone");
+        StopButton=Button("",32);SpeedButton=Button("",48);var open=Button("",32);AccountsButton=Button("",32);
+        SpeakButton.Glyph=SpeakerIcon;SpeakButton.DisabledGlyph=DimSpeakerIcon;StopButton.Image=StopIcon;open.Image=OpenIcon;
+        var row=new FlowLayoutPanel { Dock=DockStyle.Fill,Padding=new Padding(3),WrapContents=false,BackColor=Toolbar.BackColor };
+        // Disabled buttons do not receive WinForms hover events; use their
+        // parent's mouse events so the wait hint remains available.
+        row.MouseMove+=delegate(object sender,MouseEventArgs e){
+            if(!SpeakButton.Enabled&&SpeakButton.Bounds.Contains(e.Location)){
+                if(!HintShown){Tips.Show(ReadHint,row,SpeakButton.Left,SpeakButton.Top-36,5000);HintShown=true;}
+            }else if(HintShown){Tips.Hide(row);HintShown=false;}
+        };
+        row.MouseLeave+=delegate{if(HintShown){Tips.Hide(row);HintShown=false;}};
+        foreach(var button in new Button[]{MicrophoneButton,SpeakButton,StopButton,SpeedButton,AccountsButton,open}){button.Height=28;button.Margin=new Padding(1);button.FlatAppearance.BorderSize=0;row.Controls.Add(button);}
+        LocalDictation.Setup(MicrophoneButton,Tips,Dispatch,Send,()=>Owner,phase=>{
+            var motion=phase=="recording"?VoiceMotion.Recording:
+                phase=="preparing"||phase=="transcribing"?VoiceMotion.Loading:VoiceMotion.Idle;
+            if(MicrophoneButton.Motion!=motion)SetVoiceMotion(MicrophoneButton,motion);
+        });
+        foreach(var button in new Button[]{SpeedButton,AccountsButton,open})button.FlatAppearance.MouseDownBackColor=Color.FromArgb(64,64,69);
+        AccountsButton.AccessibleName="Аккаунты и лимиты";AccountsButton.Paint+=PaintAccountToolbarGlyph;
+        AccountsButton.Disposed+=delegate{if(AccountToolbarGlyph!=null)AccountToolbarGlyph.Dispose();AccountToolbarGlyph=null;};
+        UpdateAccountToolbarGlyph();AccountsButton.Click+=delegate{Send(new{type="button",command="accounts"});};
+        SpeakButton.AccessibleName="Озвучить ответ";StopButton.AccessibleName="Остановить озвучку";SpeedButton.AccessibleName="Выбрать скорость озвучки";open.AccessibleName="Открыть центр управления";
+        SpeedButton.Paint+=delegate(object sender,PaintEventArgs e){
+            TextRenderer.DrawText(e.Graphics,SpeedCaption(),SpeedButton.Font,SpeedButton.ClientRectangle,SpeedButton.ForeColor,
+                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+            double fade=(SpeedHighlightUntil-VoiceClock.Elapsed.TotalSeconds)/SpeedHighlightDuration;
+            if(fade>0)using(var ink=new SolidBrush(Color.FromArgb((int)(220*fade),AccountAccent)))
+                e.Graphics.FillRectangle(ink,5,SpeedButton.ClientSize.Height-3,SpeedButton.ClientSize.Width-10,2);
+        };
+        UpdateSpeedButton();
+        Tips.SetToolTip(SpeakButton,"Озвучить последний ответ");Tips.SetToolTip(StopButton,"Остановить озвучку");Tips.SetToolTip(SpeedButton,"Скорость озвучки");Tips.SetToolTip(open,"Центр управления · диктовка, озвучка, аккаунты и API");
+        SpeakButton.Click+=delegate{Send(new{type="button",command="read"});};StopButton.Click+=delegate{Send(new{type="button",command="stop"});};SpeedButton.Click+=delegate{ShowPopup();};open.Click+=delegate{Send(new{type="button",command="open"});};
+        var grip=new Panel{Width=12,Height=28,Margin=new Padding(4,1,1,1),Cursor=Cursors.SizeAll,AccessibleName="Перетащить панель озвучки"};
+        grip.Paint+=delegate(object sender,PaintEventArgs e){using(var brush=new SolidBrush(Color.FromArgb(150,150,150))){for(int y=8;y<=18;y+=5){e.Graphics.FillEllipse(brush,3,y,2,2);e.Graphics.FillEllipse(brush,8,y,2,2);}}};
+        Tips.SetToolTip(grip,"Перетащить панель. Положение запоминается.");
+        grip.MouseDown+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left){if(Popup!=null)Popup.Close();Dragging=true;DragCursor=Cursor.Position;DragLocation=Toolbar.Location;grip.Capture=true;}};
+        grip.MouseMove+=delegate{if(Dragging){Point cursor=Cursor.Position;Toolbar.Location=ClampToolbar(new Point(DragLocation.X+cursor.X-DragCursor.X,DragLocation.Y+cursor.Y-DragCursor.Y));}};
+        grip.MouseUp+=delegate{if(Dragging){Dragging=false;grip.Capture=false;RememberPosition();}};
+        grip.MouseCaptureChanged+=delegate{if(Dragging){Dragging=false;RememberPosition();}};
+        row.Controls.Add(grip);
+        StopButton.Enabled=false;StopButton.Visible=false;Toolbar.Controls.Add(row);
+    }
+    static string SpeedCaption(){return Speed.ToString("0.##",CultureInfo.GetCultureInfo("ru-RU"))+"×";}
+    static void UpdateSpeedButton(){SpeedButton.AccessibleDescription=SpeedCaption();SpeedButton.Invalidate();}
     static void ResizeToolbar(){
-        if(Toolbar==null||Owner==IntPtr.Zero)return;
+        if(Toolbar==null)return;
         using(var graphics=SpeedButton.CreateGraphics()) {
-            // Optical compactness at normal scale, physical room for all values at high DPI.
-            int measured=TextRenderer.MeasureText(graphics,"0,85×",SpeedButton.Font,Size.Empty,
-                TextFormatFlags.NoPadding|TextFormatFlags.SingleLine).Width;
-            SpeedButton.Width=Math.Max(46,measured+10);
+            int measured=TextRenderer.MeasureText(graphics,SpeedCaption(),SpeedButton.Font,Size.Empty,
+                TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine).Width;
+            SpeedButton.Width=Math.Max(48,measured+10);
         }
         var row=Toolbar.Controls[0];int width=row.Padding.Horizontal,height=0;
         foreach(Control child in row.Controls){if(child==StopButton&&!ShowStop)continue;width+=child.Width+child.Margin.Horizontal;height=Math.Max(height,child.Height+child.Margin.Vertical);}
@@ -429,7 +458,7 @@ internal static partial class NativePlayer {
             var button = Button(number.ToString("0.##", CultureInfo.GetCultureInfo("ru-RU")) + "×", 76);
             button.FlatAppearance.BorderSize=0;
             button.Tag=number;
-            if(Math.Abs(number - Speed) < .001) { button.BackColor = Color.FromArgb(0,91,161); button.FlatAppearance.BorderColor = Color.FromArgb(117,182,255); }
+            if(Math.Abs(number - Speed) < .001) { button.BackColor=AccountAccent;button.ForeColor=AccountInk; }
             button.Click += delegate { ChangeSpeed(preset, valueLabel); Popup.Close(); };
             panel.Controls.Add(button);
         }
@@ -446,12 +475,18 @@ internal static partial class NativePlayer {
         int x = Math.Min(Math.Max(area.Left, cursor.X - panel.Width/2), area.Right - panel.Width - 4);
         int y = cursor.Y - panel.Height - 10;
         if(y < area.Top) y = Math.Min(cursor.Y + 24, area.Bottom - panel.Height);
-        Popup.Opacity=0;Popup.Show(new Point(x,y+7));
+        int motionEnabled;
+        bool animate=SystemParametersInfo(0x1042,0,out motionEnabled,0)&&motionEnabled!=0;
+        if(animate)Popup.Opacity=0;
+        Popup.Show(new Point(x,y+(animate?7:0)));
         if(owner != IntPtr.Zero) SetWindowLongPtr(Popup.Handle, -8, owner);
         SetForegroundWindow(Popup.Handle);
         if(PopupAnimation!=null)PopupAnimation.Dispose();
-        PopupAnimation=new System.Windows.Forms.Timer{Interval=16};var watch=Stopwatch.StartNew();
-        PopupAnimation.Tick+=delegate{if(Popup==null||!Popup.Visible){PopupAnimation.Stop();return;}double t=Math.Min(1,watch.Elapsed.TotalMilliseconds/180),ease=1-Math.Pow(1-t,3);Popup.Opacity=ease;Popup.Location=new Point(x,y+(int)Math.Round(7*(1-ease)));if(t>=1)PopupAnimation.Stop();};PopupAnimation.Start();
+        PopupAnimation=null;
+        if(animate){
+            PopupAnimation=new System.Windows.Forms.Timer{Interval=16};var watch=Stopwatch.StartNew();
+            PopupAnimation.Tick+=delegate{if(Popup==null||!Popup.Visible){PopupAnimation.Stop();return;}double t=Math.Min(1,watch.Elapsed.TotalMilliseconds/180),ease=1-Math.Pow(1-t,3);Popup.Opacity=ease;Popup.Location=new Point(x,y+(int)Math.Round(7*(1-ease)));if(t>=1)PopupAnimation.Stop();};PopupAnimation.Start();
+        }
         Send(new { type = "popupOpened", x = x, y = y, width = panel.Width, height = panel.Height });
     }
 }

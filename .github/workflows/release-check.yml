@@ -26,3 +26,4 @@ jobs:
       - run: npm run build
       - if: runner.os == 'Windows'
         run: node scripts/build-native.cjs
+      - run: python scripts/package.py panel.vsix

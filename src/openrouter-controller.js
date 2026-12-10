@@ -12,12 +12,17 @@ async function fetchCatalog(){
   return model.catalog(JSON.parse(Buffer.concat(parts).toString('utf8')));
 }
 function openRouterController(context,vscode,audio,onUpdate=()=>{},load=fetchCatalog){
-  let rows=[],updatedAt=0,models=[],busy=false,error='',notice='',disposed=false;
+  let rows=[],updatedAt=0,models=[],pending='',error='',notice='',disposed=false;
   let selectedId=context.globalState.get('openrouterModel',''),favorites=context.globalState.get('openrouterFavorites',[]);
   if(model.isBatch(selectedId))selectedId='';
   if(!Array.isArray(favorites))favorites=[];
-  const value=()=>({type:'openrouter',value:{models:rows,updatedAt,selectedId,favorites,configured:models.length>0,configuredIds:models.map(m=>m.id),busy,error,notice,setup:context.globalState.get('openrouterSetup',false)}});
-  function snapshot(){if(disposed)return;const state=value();const {models:catalogRows,favorites:saved,configuredIds,...native}=state.value;audio.send({type:'openrouter',value:native});onUpdate(state);}
+  const value=()=>({type:'openrouter',value:{models:rows,updatedAt,selectedId,favorites,configured:models.length>0,configuredIds:models.map(m=>m.id),busy:!!pending,pending,error,notice,setup:context.globalState.get('openrouterSetup',false)}});
+  function snapshot(){
+    if(disposed)return;
+    const state=value(),row=selected();
+    const {models:catalogRows,favorites:saved,configuredIds,...native}=state.value;
+    audio.send({type:'openrouter',value:{...native,modelSummary:model.summary(row),hasModelPage:!!model.modelUrl(row)}});onUpdate(state);
+  }
   async function connections(){models=vscode.lm?await vscode.lm.selectChatModels({vendor:'openrouter'}):[];models=models.filter(m=>m.vendor==='openrouter');}
   async function catalog(){if(rows.length&&Date.now()-updatedAt<CATALOG_TTL)return;rows=await load();if(!rows.length)throw new Error('catalog');updatedAt=Date.now();}
   function selected(){return rows.find(row=>row.id===selectedId);}
@@ -69,8 +74,17 @@ function openRouterController(context,vscode,audio,onUpdate=()=>{},load=fetchCat
     notice='Открыт новый чат OpenRouter · API. Отправка сообщений расходует баланс OpenRouter.';
   }
   async function action(request){
-    if(busy||disposed)return;
-    busy=true;error='';notice='';snapshot();
+    if(pending||disposed)return;
+    if(request.action==='details'){
+      const url=model.modelUrl(rows.find(row=>row.id===(request.modelId??selectedId)));
+      if(!url)return;
+      try{
+        if(await vscode.env.openExternal(vscode.Uri.parse(url)))return;
+      }catch{/* Do not forward provider or browser errors. */}
+      error='Не удалось открыть страницу модели.';snapshot();
+      return;
+    }
+    pending=request.action;error='';notice='';snapshot();
     try{
       if(request.action==='catalog'){await catalog();await connections();}
       if(request.action==='key')await key();
@@ -82,9 +96,9 @@ function openRouterController(context,vscode,audio,onUpdate=()=>{},load=fetchCat
     }catch(failure){
       error=({selection:'Сначала выберите модель OpenRouter.',configuration:'Модель ещё не настроена в VS Code. Добавьте API-ключ или откройте настройки OpenRouter.',unsupported:'В этой версии VS Code команда недоступна. Откройте «Chat: Manage Language Models» вручную.',policy:'BYOK-модели заблокированы политикой VS Code.',key:'Некорректный формат ключа OpenRouter.'})[failure.message]||'Не удалось выполнить действие OpenRouter. Проверьте соединение и настройки API в VS Code.';
       // Provider failures may contain headers or credentials: never forward/log them.
-    }finally{busy=false;snapshot();}
+    }finally{pending='';snapshot();}
   }
-  function message(request){if(request?.type!=='openrouterAction'||!['catalog','key','manage','pick','select','favorite','chat'].includes(request.action))return;return action(request);}
+  function message(request){if(request?.type!=='openrouterAction'||!['catalog','key','manage','pick','select','favorite','chat','details'].includes(request.action))return;return action(request);}
   return {message,snapshot,dispose(){disposed=true;}};
 }
 module.exports={openRouterController,fetchCatalog,CATALOG_URL};
