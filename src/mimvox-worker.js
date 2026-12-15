@@ -2,8 +2,12 @@
 
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {EventEmitter}=require('node:events');
+const {spawn}=require('node:child_process');
+const {setTimeout:wait}=require('node:timers/promises');
 
 const limit=8*1024*1024;
+const host='127.0.0.1',port=8765;
+const executable=process.platform==='win32'?'mimvox-server.exe':'mimvox-server';
 
 function tokenFile(){
   const local=process.platform==='win32'?(process.env.LOCALAPPDATA||path.join(os.homedir(),'AppData','Local')):
@@ -27,17 +31,90 @@ function mimvoxConfigured(){
     return info.isFile()&&info.size>0&&info.size<=513;
   }catch{return false;}
 }
-function checkMimvox(){
+const validToken=key=>/^[\x21-\x7e]{1,512}$/.test(key);
+async function checkMimvox(){
+  const key=token();
+  const headers=validToken(key)?{Authorization:'Bearer '+key}:{};
   return new Promise(resolve=>{
-    const key=token();
-    if(!/^[\x21-\x7e]{1,512}$/.test(key)){resolve('setup');return;}
-    const request=http.get({host:'127.0.0.1',port:8765,path:'/health',agent:false,headers:{Authorization:'Bearer '+key}},response=>{
-      response.resume();
-      resolve(response.statusCode===200?'ready':response.statusCode===401||response.statusCode===403?'auth':'offline');
+    const request=http.get({host,port,path:'/health',agent:false,headers,signal:AbortSignal.timeout(2200)},response=>{
+      response.once('error',()=>resolve('unavailable'));
+      if(response.statusCode!==200){
+        response.resume();
+        resolve(({401:key?'auth':'setup',403:key?'auth':'setup',503:'starting'})[response.statusCode]||'unavailable');
+        return;
+      }
+      let payload='';
+      response.setEncoding('utf8');
+      response.on('data',chunk=>{
+        payload+=chunk;
+        if(payload.length>32768){resolve('unavailable');response.destroy();}
+      });
+      response.once('end',()=>{
+        try {
+          const health=JSON.parse(payload);
+          resolve(health.status==='ok'&&typeof health.api_version==='string'&&health.engine?
+            validToken(key)?'ready':'setup':'unavailable');
+        } catch {resolve('unavailable');}
+      });
     });
-    request.setTimeout(3000,()=>request.destroy());
-    request.once('error',()=>resolve('offline'));
+    request.once('error',error=>resolve(error.code==='ECONNREFUSED'?'offline':'unavailable'));
   });
+}
+
+function findMimvoxServer(configured){
+  configured=typeof configured==='string'?configured.trim():'';
+  const windowsRoots=[process.env.LOCALAPPDATA&&path.join(process.env.LOCALAPPDATA,'Programs'),process.env.ProgramFiles];
+  const defaults=process.platform==='win32'?windowsRoots.filter(Boolean).map(root=>path.join(root,'Mimvox',executable)):
+    ['/usr/local/bin','/usr/bin','/opt/homebrew/bin'].map(dir=>path.join(dir,executable));
+  return (configured?[configured]:defaults).find(file=>{
+    try {return path.isAbsolute(file)&&path.basename(file).toLowerCase()===executable&&fs.statSync(file).isFile();}
+    catch {return false;}
+  });
+}
+
+async function startMimvox(configured){
+  const server=findMimvoxServer(configured);
+  if(!server)return 'missing';
+  return launchMimvox(server);
+}
+
+function launchMimvox(server){
+  const child=spawn(server,['--bind',host+':'+port,'--require-token'],{
+    cwd:path.dirname(server),stdio:'ignore',windowsHide:true,detached:true,
+  });
+  return new Promise(resolve=>{
+    child.once('error',()=>resolve('launch'));
+    child.once('spawn',()=>{child.unref();resolve('starting');});
+  });
+}
+
+// Only connection refusal allows launching a local server. An occupied port,
+// unknown service or rejected token is never restarted by the panel.
+function mimvoxConnection({check=checkMimvox,launch=startMimvox,pause=wait,now=Date.now}={}){
+  let pending;
+  async function connect(serverPath,onStart){
+    let status=await check();
+    if(status==='offline'){
+      onStart();
+      status=await launch(serverPath);
+      if(status!=='starting')return status;
+    }else if(status!=='starting')return status;
+    else onStart();
+    const deadline=now()+16000;
+    do {
+      await pause(450);
+      status=await check();
+      if(status==='ready'||status==='setup'||status==='auth')return status;
+    }while(now()<deadline);
+    return 'timeout';
+  }
+  return {
+    check,
+    ensure(serverPath,onStart=()=>{}){
+      pending??=connect(serverPath,onStart).finally(()=>{pending=undefined;});
+      return pending;
+    },
+  };
 }
 
 // Match the existing workers' message/kill interface without launching a
@@ -57,7 +134,7 @@ function createMimvoxWorker(configuredVoice){
       pending=null;clearTimeout(timer);
       if(!closed)client.emit('message',reason?{type:'error',reason}:{type:'audio',id:message.id,audio:audio.toString('base64')});
     };
-    const request=http.request({host:'127.0.0.1',port:8765,path:'/v1/audio/speech',method:'POST',headers,agent:false},response=>{
+    const request=http.request({host,port,path:'/v1/audio/speech',method:'POST',headers,agent:false},response=>{
       if(response.statusCode!==200){
         const code=response.statusCode;finish(code===504?'LOCAL_TTS_TIMEOUT':code===401||code===403?'LOCAL_TTS_AUTH':'LOCAL_TTS');
         response.destroy();return;
@@ -79,4 +156,4 @@ function createMimvoxWorker(configuredVoice){
   return client;
 }
 
-module.exports={createMimvoxWorker,mimvoxConfigured,checkMimvox};
+module.exports={createMimvoxWorker,mimvoxConfigured,mimvoxConnection,findMimvoxServer};

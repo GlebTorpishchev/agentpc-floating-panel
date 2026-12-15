@@ -7,9 +7,9 @@ const vm=require('node:vm');
 const {EventEmitter}=require('node:events');
 const policy=require('../src/request-policy');
 
-function harness(savedAppearance,mimvoxConfigured=false){
+function harness(savedAppearance,mimvoxConfigured=false,mimvoxEnsure){
   let now=100000,timerId=0,audio,picks=0;
-  const timers=new Map(),commands=new Map(),requests=[],children=[],commandCalls=[];
+  const timers=new Map(),commands=new Map(),requests=[],children=[],commandCalls=[],warnings=[];
   const settings=new Map([['speed',1.15],['voice','ru-RU-SvetlanaNeural'],['sileroVoice','xenia'],['ttsEngine','edge']]);
   function fakeWorker(kind='edge'){const child=new EventEmitter();child.pid=40+children.length;child.stdout=child.stderr={resume(){}};child.kill=()=>{child.killed=true;};child.send=message=>requests.push({...message,at:now,engine:kind});children.push(child);return child;}
   const setTimer=(fn,delay)=>{const id=++timerId;timers.set(id,{fn,at:now+delay});return id;};
@@ -23,7 +23,7 @@ function harness(savedAppearance,mimvoxConfigured=false){
   const vscode={
     ExtensionMode:{Test:3},ConfigurationTarget:{Global:1},ProgressLocation:{Window:1},
     workspace:{getConfiguration:()=>({get:(key,fallback)=>settings.get(key)??fallback,update:async(key,value)=>{settings.set(key,value);}}),onDidChangeConfiguration:()=>({dispose(){}})},
-    window:{state:{focused:true},onDidChangeWindowState:()=>({dispose(){}}),withProgress:(_options,action)=>action(),showQuickPick:async (entries,options)=>{picks++;return options?.canPickMany?entries.filter(item=>item.value===1.2||item.value===2):entries[0];},showInformationMessage:async()=>{},showWarningMessage:async()=>{}},
+    window:{state:{focused:true},onDidChangeWindowState:()=>({dispose(){}}),withProgress:(_options,action)=>action(),showQuickPick:async (entries,options)=>{picks++;return options?.canPickMany?entries.filter(item=>item.value===1.2||item.value===2):entries[0];},showInformationMessage:async()=>{},showWarningMessage:async(...args)=>{warnings.push(args);}},
     commands:{registerCommand:(name,action)=>{commands.set(name,action);return{dispose(){}};},executeCommand:async(name,...args)=>{commandCalls.push([name,...args]);return commands.get(name)?.(...args);}},
   };
   const session={id:'neutral-test',file:'neutral.jsonl',cwd:'neutral',answers:[{text:'Neutral first answer',timestamp:'2026-11-13T00:00:00Z'}]};
@@ -37,7 +37,11 @@ function harness(savedAppearance,mimvoxConfigured=false){
     if(name==='./core')return core;
     if(name==='./voices')return require('../src/voices');
     if(name==='./silero-worker')return{createSileroWorker:()=>fakeWorker('silero'),sileroConfigured:()=>true};
-    if(name==='./mimvox-worker')return{mimvoxConfigured:()=>mimvoxConfigured,createMimvoxWorker:()=>fakeWorker('mimvox')};
+    if(name==='./mimvox-worker')return{
+      mimvoxConfigured:()=>mimvoxConfigured,findMimvoxServer:()=>mimvoxConfigured,
+      mimvoxConnection:()=>({ensure:mimvoxEnsure|| (async()=>mimvoxConfigured?'ready':'missing')}),
+      createMimvoxWorker:()=>fakeWorker('mimvox'),
+    };
     if(name==='../media/appearance-model')return require('../media/appearance-model');
     if(name==='./dictation-controller')return require('../src/dictation-controller');
     if(name==='./account-controller')return require('../src/account-controller');
@@ -50,7 +54,7 @@ function harness(savedAppearance,mimvoxConfigured=false){
   const exports={};
   const nativePlatform={...process,platform:'win32',arch:'x64'};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../src/extension.js'),'utf8'),{require:customRequire,exports,process:nativePlatform,Buffer,setTimeout:setTimer,clearTimeout:clearTimer});
-  return{activate:()=>exports.activate(context),commands,commandCalls,requests,children,advance,state,get audio(){return audio;},get picks(){return picks;},dispose(){for(const item of context.subscriptions)item.dispose();}};
+  return{activate:()=>exports.activate(context),commands,commandCalls,requests,children,warnings,advance,state,get audio(){return audio;},get picks(){return picks;},dispose(){for(const item of context.subscriptions)item.dispose();}};
 }
 
 test('preferences open the native keybinding editor and save the same speed buttons for Windows',async()=>{
@@ -114,16 +118,19 @@ test('controller spaces real synthesis chunks, cancels pending work, and cache a
   }finally{h.dispose();}
 });
 
-test('MimVox is opt-in, uses local WAV and never tries Edge on failure',async()=>{
+const flush=()=>new Promise(setImmediate);
+test('MimVox reports errors on the toolbar and in VS Code, and never tries Edge',async()=>{
   const stock=harness(),optional=harness(undefined,true);
   try{
     const stockApi=await stock.activate(),api=await optional.activate();
     await stockApi.testEngine('mimvox');
-    await stock.commands.get('svetlana.read')();
+    await stock.commands.get('svetlana.read')();await flush();
     assert.equal(stock.requests.length,0);
     assert.match(stockApi.getState().error,/MimVox/);
+    assert.match(stock.audio.messages.findLast(message=>message.type==='speechError').message,/MimVox/);
+    assert.equal(stock.warnings.at(-1)[1],'Настройки голоса');
     await api.testEngine('mimvox');
-    await optional.commands.get('svetlana.read')();
+    await optional.commands.get('svetlana.read')();await flush();
     assert.equal(optional.requests[0].engine,'mimvox');
     assert.equal(optional.requests[0].voice,'local');
     const worker=optional.children[0];
@@ -136,6 +143,47 @@ test('MimVox is opt-in, uses local WAV and never tries Edge on failure',async()=
     assert.equal(worker.killed,true);
     assert.ok(optional.requests.every(request=>request.engine==='mimvox'));
   }finally{stock.dispose();optional.dispose();}
+});
+
+test('MimVox waits for startup and cancellation never sends the rejected speech request',async()=>{
+  let ready;
+  const h=harness(undefined,true,(_server,onStart)=>{
+    onStart();return new Promise(resolve=>{ready=resolve;});
+  });
+  try{
+    const api=await h.activate();
+    await api.testEngine('mimvox');
+    await h.commands.get('svetlana.read')();
+    assert.equal(api.getState().phase,'preparing');
+    assert.match(h.audio.messages.findLast(message=>message.type==='ui').readHint,/Запускаю MimVox/);
+    assert.equal(h.requests.length,0);
+    await h.commands.get('svetlana.stop')();
+    ready('ready');await flush();
+    assert.equal(h.requests.length,0);
+    await h.commands.get('svetlana.read')();
+    ready('ready');await flush();
+    assert.equal(h.requests.length,1);
+    assert.equal(h.requests[0].engine,'mimvox');
+  }finally{h.dispose();}
+});
+
+test('MimVox connection starts once on refusal and does not replace a listener or bad token',async()=>{
+  const {mimvoxConnection}=require('../src/mimvox-worker');
+  let launches=0,announcements=0,time=0;
+  const statuses=['offline','starting','ready','auth','unavailable','starting'];
+  const connection=mimvoxConnection({
+    check:async()=>statuses.shift()||'offline',
+    launch:async()=>{launches++;return 'starting';},
+    now:()=>time,pause:async()=>{time+=1000;},
+  });
+  const first=connection.ensure('',()=>{announcements++;});
+  assert.equal(first,connection.ensure(''));
+  assert.equal(await first,'ready');
+  assert.equal(launches,1);assert.equal(announcements,1);
+  assert.equal(await connection.ensure(''),'auth');
+  assert.equal(await connection.ensure(''),'unavailable');
+  assert.equal(await connection.ensure(''),'timeout');
+  assert.equal(launches,1);
 });
 
 test('controller blocks commands for 15 seconds after 429 without automatic retry or growth',async()=>{

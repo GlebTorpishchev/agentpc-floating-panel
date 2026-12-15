@@ -110,6 +110,8 @@
   el('voice-sample').onclick=()=>send({type:'voiceSample'});
   el('voice-setup').onclick=()=>send({type:'voiceSetup',action:speech.engineValue(speechState.engine)});
   el('voice-refresh').onclick=()=>send({type:'voiceRefresh'});
+  el('voice-start').onclick=()=>send({type:'voiceStart'});
+  el('voice-server-settings').onclick=()=>send({type:'voiceServerSettings'});
   el('dictation-engine').onchange=()=>send({type:'dictationEngine',value:el('dictation-engine').value});
   el('dictation-setup').onclick=()=>send({type:'voiceSetup',action:dictationEngine});
   el('groq-remove').onclick=()=>send({type:'voiceSetup',action:'groqRemove'});
@@ -126,14 +128,21 @@
       silero:'Озвучивает на процессоре, без облака. Модель ≈ 148 МБ; дополнительно Python и PyTorch. Запас диска: от 2 ГБ.',
       mimvox:'Отдельное приложение и выбранная в нём модель. OmniVoice: ориентир около 12 ГБ RAM при работе на CPU; GPU заметно ускоряет.',
     })[engine];
-    const needsSetup=engine==='silero'&&s.sileroConfigured===false||engine==='mimvox'&&!s.mimvoxConfigured;
+    const isMimvox=engine==='mimvox';
+    const needsSetup=engine==='silero'&&s.sileroConfigured===false||isMimvox&&!s.mimvoxConfigured&&!s.mimvoxInstalled;
     if(needsSetup&&!el('voice-options').dataset.setup){el('voice-options').open=true;el('voice-options').dataset.setup='true';}
     if(!needsSetup)delete el('voice-options').dataset.setup;
     el('voice-setup').hidden=!needsSetup;
     el('voice-setup').textContent=engine==='mimvox'?'Скачать MimVox':'Установить Silero';
     el('voice-setup').disabled=s.installing===true;
-    el('voice-refresh').hidden=engine!=='mimvox';
-    el('mimvox-status').hidden=engine!=='mimvox'||!s.mimvoxStatus;
+    el('voice-start').hidden=!isMimvox;
+    el('voice-start').disabled=Boolean(s.mimvoxBusy);
+    el('voice-start').textContent=s.mimvoxStarting?'Запускаю MimVox…':'Запустить MimVox';
+    el('voice-start').setAttribute('aria-busy',String(Boolean(s.mimvoxStarting)));
+    el('voice-refresh').hidden=!isMimvox;
+    el('voice-refresh').disabled=Boolean(s.mimvoxBusy);
+    el('voice-server-settings').hidden=!isMimvox||Boolean(s.mimvoxInstalled);
+    el('mimvox-status').hidden=!isMimvox||!s.mimvoxStatus;
     el('mimvox-status').textContent=s.mimvoxStatus||'';
     el('voice-sample').disabled=needsSetup||!s.readEnabled||s.phase!=='idle';
     el('read').disabled=needsSetup||!s.readEnabled;
@@ -265,6 +274,7 @@
     if(!s||typeof s!=='object')return;
     if(s.type==='goToAccounts'){el('subscriptions-heading').scrollIntoView();return;}
     if(s.type==='goToDictationSettings'){el('dictation-options').open=true;el('dictation-setup').focus();return;}
+    if(s.type==='goToVoiceSettings'){el('voice-options').open=true;el('voice-start').focus();return;}
     if(s.type==='openrouter'){renderRouter(s.value||{});return;}
     if(s.type==='openrouterFavorites'){
       routerState.favorites=s.favorites;
@@ -296,7 +306,7 @@
     el('stop').disabled=!s.canStop;el('stop').hidden=!s.canStop;el('seek').disabled=!s.canStop||!duration;
     el('position').textContent=time(s.position);el('duration').textContent=time(duration);el('seek').value=String(duration?s.position/duration*100:0);
     const messages={idle:'Готово к прослушиванию',choosing:'Выберите диалог для этого чтения',preparing:'Создаётся звук…',buffering:'Готовится следующий фрагмент…',playing:'Фрагмент '+(s.index+1)+' из '+s.total,paused:'Пауза'};
-    el('status').textContent=s.phase==='idle'&&s.readHint?s.readHint:s.error||messages[s.phase]||'';
+    el('status').textContent=s.error||((s.phase==='idle'||s.phase==='preparing')&&s.readHint)||messages[s.phase]||'';
   });
   // Rendering countdowns does not send network requests.
   setInterval(()=>{if(!document.hidden)renderAccounts();},60000);

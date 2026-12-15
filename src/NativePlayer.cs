@@ -96,6 +96,7 @@ internal static partial class NativePlayer {
     static Button StopButton, SpeedButton, AccountsButton;
     static Image SpeakerIcon, DimSpeakerIcon, PlayIcon, PauseIcon, StopIcon, OpenIcon;
     static ToolTip Tips;
+    static ToolTip SpeechErrors;
     static IntPtr Owner, LocationHook;
     static WinEvent LocationCallback;
     static System.Windows.Forms.Timer MonitorTimer;
@@ -235,6 +236,10 @@ internal static partial class NativePlayer {
                 ToolbarX=Math.Max(0,Math.Min(1,Number(data,"x",1)));ToolbarY=Math.Max(0,Math.Min(1,Number(data,"y",1)));RepositionToolbar();Send(new{type="toolbarPosition",x=ToolbarX,y=ToolbarY});
             } else if(type == "dismissPopup") {
                 if(Popup!=null)Popup.Close();
+            } else if(type == "speechError") {
+                string message=data.ContainsKey("message")?data["message"] as string:null;
+                if(Toolbar!=null&&Toolbar.Visible&&!String.IsNullOrEmpty(message))
+                    SpeechErrors.Show(message,SpeakButton,0,SpeakButton.Height+4,8500);
             } else if(type == "ui") {
                 Speed = Number(data, "speed", Speed);
                 string phase = data.ContainsKey("phase") ? (string)data["phase"] : "idle";
@@ -388,6 +393,8 @@ internal static partial class NativePlayer {
     static void BuildToolbar() {
         Toolbar=new ToolbarForm { FormBorderStyle=FormBorderStyle.None, ShowInTaskbar=false, BackColor=Color.FromArgb(40,40,40), StartPosition=FormStartPosition.Manual, AutoScaleMode=AutoScaleMode.None };
         Tips=new ToolTip();
+        SpeechErrors=new ToolTip{ToolTipTitle="Озвучка ответов",ToolTipIcon=ToolTipIcon.Warning,IsBalloon=true,ShowAlways=true};
+        Toolbar.Disposed+=delegate{SpeechErrors.Dispose();};
         SpeakerIcon=Icon("speaker");DimSpeakerIcon=Icon("speaker",Color.FromArgb(125,125,125));PlayIcon=Icon("play");PauseIcon=Icon("pause");StopIcon=Icon("stop");OpenIcon=Icon("open");
         SpeakButton=new VoiceButton{Width=32,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(47,47,47),ForeColor=Color.White,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};
         MicrophoneButton=new VoiceButton{Width=32,FlatStyle=FlatStyle.Flat,BackColor=Color.FromArgb(47,47,47),ForeColor=Color.White,Cursor=Cursors.Hand,UseVisualStyleBackColor=false};
@@ -423,7 +430,7 @@ internal static partial class NativePlayer {
         };
         UpdateSpeedButton();
         Tips.SetToolTip(SpeakButton,"Озвучить последний ответ");Tips.SetToolTip(StopButton,"Остановить озвучку");Tips.SetToolTip(SpeedButton,"Скорость озвучки");Tips.SetToolTip(open,"Центр управления · диктовка, озвучка, аккаунты и API");
-        SpeakButton.Click+=delegate{ReturnToEditor();Send(new{type="button",command="read"});};StopButton.Click+=delegate{Send(new{type="button",command="stop"});};SpeedButton.Click+=delegate{ShowPopup();};open.Click+=delegate{Send(new{type="button",command="open"});};
+        SpeakButton.Click+=delegate{SpeechErrors.Hide(SpeakButton);ReturnToEditor();Send(new{type="button",command="read"});};StopButton.Click+=delegate{Send(new{type="button",command="stop"});};SpeedButton.Click+=delegate{ShowPopup();};open.Click+=delegate{Send(new{type="button",command="open"});};
         var grip=new Panel{Width=12,Height=28,Margin=new Padding(4,1,1,1),Cursor=Cursors.SizeAll,AccessibleName="Перетащить панель озвучки"};
         grip.Paint+=delegate(object sender,PaintEventArgs e){using(var brush=new SolidBrush(Color.FromArgb(150,150,150))){for(int y=8;y<=18;y+=5){e.Graphics.FillEllipse(brush,3,y,2,2);e.Graphics.FillEllipse(brush,8,y,2,2);}}};
         Tips.SetToolTip(grip,"Перетащить панель. Положение запоминается.");

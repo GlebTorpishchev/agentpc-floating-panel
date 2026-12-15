@@ -19,7 +19,7 @@ const {openRouterController}=require('./openrouter-controller');
 const {dictationController,groqMissing}=require('./dictation-controller');
 const {engines,engineValue,voiceValue}=require('./voices');
 const {createSileroWorker,sileroConfigured}=require('./silero-worker');
-const {createMimvoxWorker,mimvoxConfigured,checkMimvox}=require('./mimvox-worker');
+const {createMimvoxWorker,mimvoxConfigured,mimvoxConnection,findMimvoxServer}=require('./mimvox-worker');
 const appearanceModel=require('../media/appearance-model');
 const speechModel=require('../media/speech-model');
 
@@ -59,13 +59,27 @@ async function activate(context){
   if(context.workspaceState.get('selectedSessionFile')!==undefined)void context.workspaceState.update('selectedSessionFile',undefined);
   const voiceKey={edge:'voice',silero:'sileroVoice'};
   const configuredVoice=engine=>voiceValue(voiceKey[engine]&&config().get(voiceKey[engine]),engine);
+  const mimvox=mimvoxConnection();
+  const mimvoxServerPath=()=>config().inspect?.('mimvoxServerPath')?.globalValue||'';
+  const mimvoxMessages={
+    ready:'Локальный API MimVox готов.',
+    setup:'Не найден локальный токен. Включите API с токеном в MimVox и повторите.',
+    offline:'MimVox не запущен. Нажмите «Запустить MimVox» в настройках голоса.',
+    missing:'Сервер MimVox не найден. Установите MimVox или укажите путь к mimvox-server в настройках.',
+    launch:'Не удалось запустить MimVox. Проверьте путь к серверу и установку приложения.',
+    timeout:'MimVox не успел запуститься. Проверьте установку движка или повторите проверку подключения.',
+    starting:'MimVox запускается. Подождите и проверьте подключение.',
+    auth:'MimVox не принял локальный токен. Проверьте настройки API приложения.',
+    unavailable:'Порт MimVox занят или API не отвечает. Проверьте MimVox на 127.0.0.1:8765.',
+  };
   let localMimvox=mimvoxConfigured();
+  let mimvoxInstalled=Boolean(findMimvoxServer(mimvoxServerPath()));
   let localSilero=sileroConfigured(config().get('sileroRuntime',''));
   let engine=engineValue(config().get('ttsEngine','edge'));
   let phase='idle',speed=speedValue(config().get('speed',1.15)),voice=configuredVoice(engine),run=0,operation=0,lastCommand='';
   let appearance=appearanceModel.normalize(context.globalState.get('appearance'));
   let presets=speechModel.speedPresets(context.globalState.get('speedPresets'));
-  let mimvoxStatus='';
+  let mimvoxStatus='',mimvoxBusy=false,mimvoxStarting=false,mimvoxTask,mimvoxProbe=0;
   let parts=[],buffers=new Map(),requested=new Set(),index=-1,started=false;
   let text='',source='',position=0,duration=0,lastError='',lastWorkerMemory=0,toolbarAttached=false,ownerPid=0,muted=false,ttsCode='';
   let rateError=false;
@@ -75,10 +89,12 @@ async function activate(context){
   const canStop=()=>phase==='playing'||phase==='paused'||(phase==='buffering'&&started);
   const remaining=()=>engine==='edge'?cooldown.remaining():0;
   const readEnabled=()=>phase==='playing'||phase==='paused'||phase==='idle'&&remaining()===0;
-  const readHint=()=>remaining()>0?`Microsoft ограничил запросы. Подождите ${remaining()} с.`:phase==='choosing'?'Выберите диалог для чтения.':'';
+  const readHint=()=>remaining()>0?`Microsoft ограничил запросы. Подождите ${remaining()} с.`:
+    phase==='choosing'?'Выберите диалог для чтения.':
+    phase==='preparing'&&engine==='mimvox'&&mimvoxStarting?'Запускаю MimVox…':phase==='idle'?lastError:'';
   const ui=()=>({type:'ui',phase,speed,canStop:canStop(),readEnabled:readEnabled(),readHint:readHint()});
   function state(){return {type:'state',phase,speed,engine,voice,mimvoxConfigured:localMimvox,sileroConfigured:localSilero,
-    accountHelper,native,canUpdate:!!checkUpdate,mimvoxStatus,presets,dictationEngine,groqConfigured,whisperInstalled:dictation.whisperInstalled(),installing:tools.installing(),appearance,text,source,index,total:parts.length,position,duration,error:lastError,canStop:canStop(),readEnabled:readEnabled(),readHint:readHint()};}
+    accountHelper,native,canUpdate:!!checkUpdate,mimvoxStatus,mimvoxBusy,mimvoxStarting,mimvoxInstalled,presets,dictationEngine,groqConfigured,whisperInstalled:dictation.whisperInstalled(),installing:tools.installing(),appearance,text,source,index,total:parts.length,position,duration,error:lastError,canStop:canStop(),readEnabled:readEnabled(),readHint:readHint()};}
   function post(message){if(panel)void panel.webview.postMessage(message);}
   function refresh(){
     void vscode.commands.executeCommand('setContext','svetlana.busy',canStop());
@@ -110,7 +126,15 @@ async function activate(context){
     run++;phase='idle';parts=[];buffers.clear();requested.clear();index=-1;started=false;position=duration=0;
     killWorker();if(!native||audio.pid)audio.send({type:'stop'});refresh();
   }
-  function fail(message,isRate=false){stop();lastError=message;rateError=isRate;refresh();void vscode.window.showWarningMessage(`Озвучка ответов: ${message}`);}
+  function fail(message,isRate=false){
+    stop();lastError=message;rateError=isRate;refresh();
+    if(native&&audio.pid)audio.send({type:'speechError',message});
+    const settings='Настройки голоса';
+    const actions=engine==='mimvox'?[settings]:[];
+    void vscode.window.showWarningMessage(`Озвучка ответов: ${message}`,...actions).then(action=>{
+      if(action===settings)return showPanel('voice');
+    }).catch(()=>{});
+  }
   async function setSpeed(value){
     speed=speedValue(value);speedChangedAt=Date.now();audio.send({type:'speed',value:speed});refresh();
     try{await config().update('speed',speed,vscode.ConfigurationTarget.Global);}catch{ /* Still applies to this playback. */ }
@@ -130,19 +154,38 @@ async function activate(context){
   async function refreshVoiceTools(){
     localSilero=sileroConfigured(config().get('sileroRuntime',''));
     localMimvox=mimvoxConfigured();
+    mimvoxInstalled=Boolean(findMimvoxServer(mimvoxServerPath()));
     groqConfigured=Boolean(await tools.secret());
     post(state());
   }
   async function checkVoiceConnection(){
+    if(mimvoxBusy)return;
+    const probe=++mimvoxProbe;
+    mimvoxBusy=true;
     mimvoxStatus='Проверяю локальный API…';post(state());
-    const status=await checkMimvox().catch(()=>'auth');
-    mimvoxStatus=({
-      ready:'Локальный API MimVox отвечает.',
-      setup:'Не найден локальный токен MimVox.',
-      offline:'Локальный API не отвечает. Запустите сервер MimVox.',
-      auth:'MimVox не принял локальный токен.',
-    })[status];
-    await refreshVoiceTools();
+    const status=await mimvox.check().catch(()=>'setup');
+    if(probe!==mimvoxProbe)return;
+    mimvoxBusy=false;mimvoxStatus=mimvoxMessages[status];
+    localMimvox=mimvoxConfigured();post(state());
+  }
+  function prepareMimvox(){
+    if(mimvoxTask)return mimvoxTask;
+    const previousError=lastError;
+    mimvoxProbe++;mimvoxBusy=true;
+    mimvoxStatus='Проверяю локальный API…';post(state());
+    // Machine-local setting only; neither a workspace nor webview picks a binary.
+    const serverPath=mimvoxServerPath();
+    mimvoxInstalled=Boolean(findMimvoxServer(serverPath));
+    mimvoxTask=mimvox.ensure(serverPath,()=>{
+      mimvoxStarting=true;mimvoxStatus='Запускаю MimVox…';refresh();
+    }).catch(()=>'launch').then(status=>{
+      mimvoxStatus=mimvoxMessages[status];localMimvox=mimvoxConfigured();
+      if(status==='ready'&&engine==='mimvox'&&!rateError&&lastError===previousError)lastError='';
+      return status;
+    }).finally(()=>{
+      mimvoxTask=undefined;mimvoxBusy=false;mimvoxStarting=false;refresh();
+    });
+    return mimvoxTask;
   }
   async function toggleDictation(){
     if(dictationEngine==='groq'&&!dictation.busy()&&!await tools.secret().catch(()=>undefined)){
@@ -176,12 +219,19 @@ async function activate(context){
     const cached=cache.get(cacheKey(parts[next]));
     if(cached!==undefined){receiveAudio(next,cached);return;}
     if(!allowNewRead()){fail(readHint());return;}
-    const dispatch=()=>{
+    const dispatch=async()=>{
       if(expectedRun!==run)return;
       if(!allowNewRead()){fail(readHint());return;}
-      try{ensureWorker(expectedRun).send({type:'synthesize',id:next,text:parts[next],voice},error=>{
+      try{
+        if(engine==='mimvox'&&!worker){
+          const status=await prepareMimvox();
+          if(expectedRun!==run)return;
+          if(status!=='ready'){fail(mimvoxMessages[status]);return;}
+        }
+        ensureWorker(expectedRun).send({type:'synthesize',id:next,text:parts[next],voice},error=>{
         if(error&&expectedRun===run)fail('Не удалось запустить голос. Повторите попытку.');
-      });}catch(error){fail(error.message||'Не удалось запустить голос.');}
+        });
+      }catch(error){if(expectedRun===run)fail(error.message||'Не удалось запустить голос.');}
     };
     if(engine==='edge')pacer.request(dispatch);else dispatch();
   }
@@ -285,6 +335,8 @@ async function activate(context){
       if(message.type==='voiceSetup')void setupVoice(message.action).catch(showError);
       if(message.type==='voiceSample')void playSample().catch(showError);
       if(message.type==='voiceRefresh'&&engine==='mimvox')void checkVoiceConnection().catch(showError);
+      if(message.type==='voiceStart'&&engine==='mimvox')void prepareMimvox();
+      if(message.type==='voiceServerSettings'&&engine==='mimvox')void vscode.commands.executeCommand('workbench.action.openSettings','@id:svetlana.mimvoxServerPath');
       if(message.type==='dictationEngine')void setDictationEngine(message.value).catch(showError);
       if(!native&&message.type==='portablePlaybackState'&&['state','progress','ended','error'].includes(message.value?.type))handleAudioMessage(message.value);
       if(message.type==='dictationToggle')void toggleDictation().catch(showError);
@@ -303,6 +355,7 @@ async function activate(context){
     finally{clearTimeout(timer);}
     await refreshVoiceTools();
     if(section==='accounts')post({type:'goToAccounts'});
+    if(section==='voice')post({type:'goToVoiceSettings'});
   }
   const formatDate=value=>new Date(value).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
   const preview=value=>speechText(value).replace(/\s+/g,' ').slice(0,90);
@@ -347,9 +400,9 @@ async function activate(context){
         ttsCode=`${message.code}:${message.reason}:${message.runtime}`;
         if(message.reason==='HTTP_429'){limited(message.retryAfterMs);fail(readHint(),true);}
         else if(message.reason==='LOCAL_TTS_TIMEOUT')fail('MimVox не успел подготовить звук. Можно повторить с более коротким текстом.');
-        else if(message.reason==='LOCAL_TTS_OFFLINE')fail('Локальный API MimVox выключен. Запустите сервер и повторите. Другой движок не использовался.');
+        else if(message.reason==='LOCAL_TTS_OFFLINE')fail(mimvoxMessages.offline);
         else if(message.reason==='LOCAL_TTS_AUTH')fail('MimVox не принял локальный токен. Проверьте подключение в настройках голоса.');
-        else fail(({silero:'Silero не создала звук. Проверьте установку локальной модели. Текст не отправлен в облако.',mimvox:'Запустите локальный API MimVox и проверьте, что голос AgentPC доступен. Текст не передан другому движку.',edge:'Сервис голоса сейчас недоступен или нет интернета. Повторите позже.'})[engine]);return;
+        else fail(({silero:'Silero не создала звук. Проверьте установку локальной модели. Текст не отправлен в облако.',mimvox:'MimVox не создал звук. Проверьте выбранный голос и движок в MimVox. Другой движок не использовался.',edge:'Сервис голоса сейчас недоступен или нет интернета. Повторите позже.'})[engine]);return;
       }
       if(message.type!=='audio'||!Number.isInteger(message.id)||!requested.has(message.id))return;
       if(engine==='edge')pacer.complete();
@@ -414,6 +467,7 @@ async function activate(context){
   context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event=>{
     if(event.affectsConfiguration('svetlana.speed')){speed=speedValue(config().get('speed',1.15));if(audio.pid)audio.send({type:'speed',value:speed});refresh();}
     if(event.affectsConfiguration('svetlana.ttsEngine')){const next=engineValue(config().get('ttsEngine'));if(next!==engine){operation++;stop();engine=next;voice=configuredVoice(engine);refresh();}}
+    if(event.affectsConfiguration('svetlana.mimvoxServerPath'))void refreshVoiceTools().catch(()=>{});
     if(voiceKey[engine]&&event.affectsConfiguration('svetlana.'+voiceKey[engine])){const next=configuredVoice(engine);if(next!==voice){operation++;stop();voice=next;refresh();}}
     if(event.affectsConfiguration('svetlana.dictationEngine')&&!dictation.busy()){
       dictationEngine=config().get('dictationEngine','whisper')==='groq'?'groq':'whisper';
